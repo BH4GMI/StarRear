@@ -65,7 +65,6 @@ final class OverlayBadgeRenderer {
     private int lastTimeScale100 = 0;
     private int lastTimeX100 = 0;
     private int lastTimeY100 = 0;
-    private String lastBakeSub = "";
     private long cachedMinuteBucket = -1L;
     private String cachedTimeText = "";
 
@@ -75,12 +74,11 @@ final class OverlayBadgeRenderer {
         quadBuf.put(QUAD).position(0);
     }
 
-    void draw(RearConfig cfg, String defaultCharName, String bakeSubtitle, int viewW, int viewH,
+    void draw(RearConfig cfg, String defaultCharName, int viewW, int viewH,
               float brightness, boolean showNameAndTime) {
-        boolean hasBakeSub = bakeSubtitle != null && !bakeSubtitle.isEmpty();
         boolean showName = showNameAndTime && cfg.badgeNameEnabled;
         boolean showTime = showNameAndTime && cfg.badgeTimeEnabled;
-        if (!showName && !showTime && !hasBakeSub) {
+        if (!showName && !showTime) {
             return;
         }
         if (viewW <= 0 || viewH <= 0) return;
@@ -104,7 +102,6 @@ final class OverlayBadgeRenderer {
             timeText = cachedTimeText;
         }
 
-        String sub = hasBakeSub ? bakeSubtitle : "";
         int nameScale100 = Math.round(cfg.badgeNameScale * 100f);
         int nameX100 = Math.round(cfg.badgeNameX * 100f);
         int nameY100 = Math.round(cfg.badgeNameY * 100f);
@@ -124,11 +121,10 @@ final class OverlayBadgeRenderer {
                 || timeX100 != lastTimeX100
                 || timeY100 != lastTimeY100
                 || !nameText.equals(lastNameText)
-                || !timeText.equals(lastTimeText)
-                || !sub.equals(lastBakeSub);
+                || !timeText.equals(lastTimeText);
 
         if (dirty) {
-            uploadBadgeTexture(cfg, nameText, timeText, sub, 904, 572);
+            uploadBadgeTexture(cfg, nameText, timeText, 904, 572);
             lastShowName = showName;
             lastNameText = nameText;
             lastNameColor = cfg.badgeNameColor;
@@ -141,7 +137,6 @@ final class OverlayBadgeRenderer {
             lastTimeScale100 = timeScale100;
             lastTimeX100 = timeX100;
             lastTimeY100 = timeY100;
-            lastBakeSub = sub;
         }
         if (texId == 0) return;
 
@@ -174,7 +169,7 @@ final class OverlayBadgeRenderer {
         GLES20.glUseProgram(0);
     }
 
-    private void uploadBadgeTexture(RearConfig cfg, String nameText, String timeText, String bakeSubtitle, int viewW, int viewH) {
+    private void uploadBadgeTexture(RearConfig cfg, String nameText, String timeText, int viewW, int viewH) {
         // Render at capped resolution (max 904px wide) so preview and rear screen look identical & sharp.
         float scale = Math.min(1.0f, 904.0f / Math.max(1, viewW));
         int bw = Math.max(64, Math.round(viewW * scale));
@@ -192,9 +187,6 @@ final class OverlayBadgeRenderer {
             drawPillBadge(c, bw, bh, timeText, cfg.badgeTimeColor, cfg.badgeTimeScale,
                     cfg.badgeTimeX, cfg.badgeTimeY, true);
         }
-        if (bakeSubtitle != null && !bakeSubtitle.isEmpty()) {
-            drawBottomRightSubtitle(c, bw, bh, bakeSubtitle);
-        }
 
         if (texId == 0) {
             int[] ids = new int[1];
@@ -209,32 +201,6 @@ final class OverlayBadgeRenderer {
         GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
         bmp.recycle();
-    }
-
-    private static void drawBottomRightSubtitle(Canvas c, int bw, int bh, String text) {
-        float textPx = Math.max(18f, bh * 0.036f);
-        Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
-        tp.setTextSize(textPx);
-        tp.setTypeface(Typeface.MONOSPACE);
-        tp.setColor(0xEEFFFFFF);
-        tp.setTextAlign(Paint.Align.RIGHT);
-
-        float padX = textPx * 0.55f;
-        float padY = textPx * 0.30f;
-        float tw = tp.measureText(text);
-        Paint.FontMetrics fm = tp.getFontMetrics();
-        float th = fm.descent - fm.ascent;
-        float margin = Math.max(12f, bh * 0.035f);
-        float right = bw - margin;
-        float bottom = bh - margin;
-        RectF bgRect = new RectF(right - tw - padX * 2f, bottom - th - padY * 2f, right, bottom);
-
-        Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
-        bg.setColor(0x88000000);
-        c.drawRoundRect(bgRect, th * 0.45f, th * 0.45f, bg);
-
-        float baseline = bgRect.centerY() - (fm.ascent + fm.descent) * 0.5f;
-        c.drawText(text, right - padX, baseline, tp);
     }
 
     private static void drawPillBadge(
@@ -297,7 +263,6 @@ final class OverlayBadgeRenderer {
         }
         lastNameText = "";
         lastTimeText = "";
-        lastBakeSub = "";
         lastShowName = false;
         lastShowTime = false;
     }

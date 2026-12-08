@@ -13,6 +13,7 @@ final class AudioSpectrumTracker {
     private static final String TAG = "RearNativeAudio";
     static final int BAND_COUNT = 28;
     private static final float INV_LOG_97 = (float) (1.0 / Math.log1p(96.0));
+    private static final float[] FALLBACK_BAND_SCALE = createFallbackBandScale();
 
     private Visualizer visualizer;
     private boolean visualizerFailed = false;
@@ -21,6 +22,8 @@ final class AudioSpectrumTracker {
     private final int[] bandBinStart = new int[BAND_COUNT];
     private final int[] bandBinEnd = new int[BAND_COUNT];
     private final float[] smoothedBands = new float[BAND_COUNT];
+    private int fallbackTick;
+    private boolean fallbackBandsValid;
     private float bassEnergy = 0f;
     private float bassAvg = 0.12f;
     private float beatPulse = 0f;
@@ -30,7 +33,6 @@ final class AudioSpectrumTracker {
     private boolean lastMusicActive = false;
     private float smoothedBpm = 120f;
     private float smoothedPhraseEnergy = 1.0f;
-    private float halfTimeMix = 0f;
     private boolean lastAodMode = false;
 
     // Real-time Low-Frequency Onset + Median IBI BPM estimator (zero per-frame alloc)
@@ -77,18 +79,10 @@ final class AudioSpectrumTracker {
             beatPulse = 0f;
         }
 
-        // Only synthesize fallback bars when real FFT is unavailable (e.g. Visualizer blocked)
-        if (!hasRealFft) {
-            int tick = (int) Math.floor(timeSec * 12.0);
-            for (int i = 0; i < BAND_COUNT; i++) {
-                float norm = (float) i / (BAND_COUNT - 1);
-                float centerEnv = (float) Math.sin(norm * Math.PI);
-                int h = (tick * 1103515245) ^ (i * 0x9E3779B9);
-                h = ((h >>> 16) ^ h) * 0x45d9f3b;
-                h = (h >>> 16) ^ h;
-                float rnd = (h & 0xFFFF) / 65535.0f;
-                smoothedBands[i] = (0.08f + 0.92f * rnd) * (0.28f + 0.72f * centerEnv);
-            }
+        if (hasRealFft) {
+            fallbackBandsValid = false;
+        } else {
+            updateFallbackBands((int) Math.floor(timeSec * 12.0));
         }
 
         // Smooth BPM and LRC phrase energy for C1-continuous phase velocity (zero jumps across tempo changes)
@@ -98,7 +92,6 @@ final class AudioSpectrumTracker {
         smoothedPhraseEnergy += (targetEnergy - smoothedPhraseEnergy) * Math.min(1.0f, dt * 1.4f);
 
         // Always use Half-Time (0.5x BPM) for relaxed bar-level body/head sway + true 1x BPM beat nod
-        halfTimeMix = 1.0f;
         float swayBpm = smoothedBpm * 0.5f;
         if (isAod) {
             swayBpm = Math.min(swayBpm, 65.0f);
@@ -116,6 +109,29 @@ final class AudioSpectrumTracker {
         if (nodPhase > Math.PI * 200.0) {
             nodPhase -= (float) (Math.PI * 200.0);
         }
+    }
+
+    private void updateFallbackBands(int tick) {
+        if (fallbackBandsValid && tick == fallbackTick) return;
+        fallbackTick = tick;
+        fallbackBandsValid = true;
+        for (int i = 0; i < BAND_COUNT; i++) {
+            int h = (tick * 1103515245) ^ (i * 0x9E3779B9);
+            h = ((h >>> 16) ^ h) * 0x45d9f3b;
+            h = (h >>> 16) ^ h;
+            float rnd = (h & 0xFFFF) / 65535.0f;
+            smoothedBands[i] = (0.08f + 0.92f * rnd) * FALLBACK_BAND_SCALE[i];
+        }
+    }
+
+    private static float[] createFallbackBandScale() {
+        float[] scale = new float[BAND_COUNT];
+        for (int i = 0; i < BAND_COUNT; i++) {
+            float norm = (float) i / (BAND_COUNT - 1);
+            float centerEnv = (float) Math.sin(norm * Math.PI);
+            scale[i] = 0.28f + 0.72f * centerEnv;
+        }
+        return scale;
     }
 
     private boolean sampleOnsetBpm(float dt) {
@@ -248,6 +264,7 @@ final class AudioSpectrumTracker {
     }
 
     private void decayToZero(float dt) {
+        fallbackBandsValid = false;
         float decay = (float) Math.exp(-dt * 6.0);
         musicBlend *= decay;
         bassEnergy *= decay;
@@ -282,10 +299,6 @@ final class AudioSpectrumTracker {
 
     float getNodPhase() {
         return nodPhase;
-    }
-
-    float getHalfTimeMix() {
-        return halfTimeMix;
     }
 
     boolean isAodSway() {

@@ -15,6 +15,24 @@ final class RearTouchGesture {
         }
     }
 
+    private static final long TAP_START_DELAY_MS = 45L;
+
+    static final class Tap {
+        final float x;
+        final float y;
+        final long startAt;
+        final long confirmAfter;
+        volatile boolean cancelled;
+        private boolean dispatched;
+
+        Tap(float x, float y, long upTime, long doubleTapTimeout) {
+            this.x = x;
+            this.y = y;
+            startAt = upTime + TAP_START_DELAY_MS;
+            confirmAfter = upTime + doubleTapTimeout;
+        }
+    }
+
     private static final long TAP_LIMIT_MS = 300L;
     private static final long DRAG_HOLD_MS = 130L;
     private volatile Position target;
@@ -25,16 +43,21 @@ final class RearTouchGesture {
     private int height;
     private long downTime;
     private boolean moved;
+    private Tap pendingTap;
+    private boolean secondTap;
 
     Position target() {
         return target;
     }
 
-    synchronized void down(float x, float y, int width, int height, long time) {
+    synchronized void down(float x, float y, int width, int height, long time, int doubleTapSlop) {
         downX = x;
         downY = y;
         this.width = Math.max(1, width);
         this.height = Math.max(1, height);
+        secondTap = pendingTap != null && time <= pendingTap.confirmAfter
+                && distance(x - pendingTap.x, y - pendingTap.y) <= doubleTapSlop;
+        if (secondTap) cancelPendingTap();
         downTime = time;
         touching = true;
         moved = false;
@@ -68,18 +91,38 @@ final class RearTouchGesture {
         }
     }
 
-    synchronized Position up(float x, float y, long time) {
-        if (!touching) return null;
+    synchronized void up(float x, float y, long time, long doubleTapTimeout) {
+        if (!touching) return;
         move(x, y, time);
         touching = false;
         target = null;
-        return !moved && (time - downTime) <= TAP_LIMIT_MS ? new Position(downX, downY) : null;
+        if (!secondTap && !moved && (time - downTime) <= TAP_LIMIT_MS) {
+            if (pendingTap != null) pendingTap.cancelled = true;
+            pendingTap = new Tap(downX, downY, time, doubleTapTimeout);
+        }
+    }
+
+    synchronized Tap takeReadyTap(long now) {
+        if (pendingTap == null) return null;
+        if (pendingTap.dispatched) {
+            if (now > pendingTap.confirmAfter) pendingTap = null;
+            return null;
+        }
+        if (now < pendingTap.startAt) return null;
+        pendingTap.dispatched = true;
+        return pendingTap;
     }
 
     synchronized void cancel() {
         touching = false;
         moved = false;
         target = null;
+        cancelPendingTap();
+    }
+
+    synchronized void cancelPendingTap() {
+        if (pendingTap != null) pendingTap.cancelled = true;
+        pendingTap = null;
     }
 
     private float distance(float dx, float dy) {

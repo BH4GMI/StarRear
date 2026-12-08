@@ -69,12 +69,12 @@ public final class RearNativeModule implements IXposedHookLoadPackage {
                         String act = intent.getAction();
                         if (RearConfigProvider.ACTION_CONFIG_CHANGED.equals(act)) {
                             final Context app = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
-                            IPC_EXEC.execute(() -> syncConfigFromProvider(app));
-                        } else if (RearConfigProvider.ACTION_BAKE_COMMAND.equals(act)) {
-                            String cmd = intent.getStringExtra("cmd");
-                            String charId = intent.getStringExtra("characterId");
-                            int fps = intent.getIntExtra("sampleFps", DisplayStateHub.getConfig().bakeSampleFps);
-                            PhysicsBaker.handleCommand(ctx, cmd, charId, fps);
+                            boolean reloadAssets = intent.getBooleanExtra(
+                                    RearConfigProvider.EXTRA_RELOAD_CHARACTER_ASSETS, false);
+                            IPC_EXEC.execute(() -> {
+                                syncConfigFromProvider(app);
+                                if (reloadAssets) DisplayStateHub.requestCharacterReload();
+                            });
                         } else if (RearConfigProvider.ACTION_PREVIEW_SURFACE.equals(act)) {
                             Surface s = intent.getParcelableExtra("surface");
                             int mw = intent.getIntExtra("width", 0);
@@ -110,14 +110,13 @@ public final class RearNativeModule implements IXposedHookLoadPackage {
                 };
                 IntentFilter filter = new IntentFilter();
                 filter.addAction(RearConfigProvider.ACTION_CONFIG_CHANGED);
-                filter.addAction(RearConfigProvider.ACTION_BAKE_COMMAND);
                 filter.addAction(RearConfigProvider.ACTION_PREVIEW_SURFACE);
                 filter.addAction(RearConfigProvider.ACTION_PREVIEW_TOUCH);
                 filter.addAction(RearConfigProvider.ACTION_MUSIC_STATE);
                 filter.addAction(Intent.ACTION_POWER_CONNECTED);
                 appCtx.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
                 receiverRegistered = true;
-                XposedBridge.log("RearNative: config and bake receivers registered");
+                XposedBridge.log("RearNative: config receiver registered");
             } catch (Throwable t) {
                 XposedBridge.log("RearNative: failed to register receivers: " + t);
             }

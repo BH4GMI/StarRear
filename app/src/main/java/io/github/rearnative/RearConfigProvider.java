@@ -14,14 +14,14 @@ import java.io.FileNotFoundException;
 import java.util.Arrays;
 
 /**
- * Exposes configuration to com.xiaomi.subscreencenter and accepts status / character / bake reports
+ * Exposes configuration to com.xiaomi.subscreencenter and accepts status / character reports
  * strictly from the host UID.
  */
 public final class RearConfigProvider extends ContentProvider {
     public static final String HOST = "com.xiaomi.subscreencenter";
     public static final String AUTHORITY = "io.github.rearnative.config";
     public static final String ACTION_CONFIG_CHANGED = "io.github.rearnative.CONFIG_CHANGED";
-    public static final String ACTION_BAKE_COMMAND = "io.github.rearnative.BAKE_COMMAND";
+    public static final String EXTRA_RELOAD_CHARACTER_ASSETS = "reloadCharacterAssets";
     public static final String ACTION_PREVIEW_SURFACE = "io.github.rearnative.PREVIEW_SURFACE";
     public static final String ACTION_PREVIEW_TOUCH = "io.github.rearnative.PREVIEW_TOUCH";
     public static final String ACTION_MUSIC_STATE = "io.github.rearnative.MUSIC_STATE";
@@ -54,12 +54,10 @@ public final class RearConfigProvider extends ContentProvider {
     public static final String METHOD_CONFIG = "config";
     public static final String METHOD_REPORT_CHARACTERS = "reportCharacters";
     public static final String METHOD_REPORT_STATUS = "reportStatus";
-    public static final String METHOD_REPORT_BAKE_STATE = "reportBakeState";
 
     static final String PREF_CHARACTERS_JSON = "reportedCharacters";
     static final String PREF_STATUS = "reportedStatus";
     static final String PREF_STATUS_TIME = "reportedStatusTime";
-    static final String PREF_BAKE_STATE_JSON = "reportedBakeState";
 
     public static SharedPreferences prefs(Context context) {
         return context.getSharedPreferences("rear_native_config", Context.MODE_PRIVATE);
@@ -91,17 +89,13 @@ public final class RearConfigProvider extends ContentProvider {
         }
 
         if (METHOD_REPORT_CHARACTERS.equals(method)
-                || METHOD_REPORT_STATUS.equals(method)
-                || METHOD_REPORT_BAKE_STATE.equals(method)) {
+                || METHOD_REPORT_STATUS.equals(method)) {
             if (!callerAllowed) {
                 throw new SecurityException("Host or self UID required");
             }
             if (METHOD_REPORT_CHARACTERS.equals(method)) {
                 String json = arg == null ? "[]" : arg;
                 prefs.edit().putString(PREF_CHARACTERS_JSON, json).apply();
-            } else if (METHOD_REPORT_BAKE_STATE.equals(method)) {
-                String json = arg == null ? "{}" : arg;
-                prefs.edit().putString(PREF_BAKE_STATE_JSON, json).apply();
             } else {
                 String val = arg == null ? "" : arg.substring(0, Math.min(400, arg.length()));
                 prefs.edit()

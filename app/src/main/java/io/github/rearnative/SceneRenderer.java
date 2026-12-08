@@ -6,6 +6,7 @@ package io.github.rearnative;
  */
 public interface SceneRenderer {
     default void setMirrorPass(boolean mirror) {}
+    default boolean isAodBackgroundFading() { return false; }
     void onSurfaceCreated();
     void onSurfaceChanged(int width, int height);
     void onDrawFrame(double timeSeconds, DisplayStateHub.RenderMode mode);

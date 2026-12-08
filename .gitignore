@@ -23,3 +23,8 @@ backgrounds/
 *.iml
 .DS_Store
 Thumbs.db
+
+# Local context, worklogs & helper scripts (not for open-source repo)
+CONTEXT.md
+docs/
+tools/

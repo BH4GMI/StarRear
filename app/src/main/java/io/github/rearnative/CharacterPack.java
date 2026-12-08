@@ -17,7 +17,7 @@ import java.util.Map;
 
 /**
  * Loads modular character pack metadata from <hostFilesDir>/rear-native/.
- * Supports optional physics3.json and per-character device-baked motions in <charDir>/baked/.
+ * Supports optional physics3.json.
  */
 public final class CharacterPack {
     public static final String DEFAULT_CHARACTER_ID = "anon-live_01";
@@ -25,29 +25,7 @@ public final class CharacterPack {
     private static final String CHARACTERS_SUBDIR = "characters";
     private static final String VOICES_SUBDIR = "voices";
     private static final String BACKGROUNDS_SUBDIR = "backgrounds";
-    private static final String CONFIG_FILE = "config.json";
     private static final String MANIFEST_FILE = "character.json";
-    public static final String BAKED_SUBDIR = "baked";
-    public static final String BAKE_META_FILE = "bake_meta.json";
-
-    public static final class BakeInfo {
-        public final boolean exists;
-        public final int sampleFps;
-        public final int motionCount;
-        public final long totalBytes;
-        public final long bakedAtMs;
-
-        public BakeInfo(boolean exists, int sampleFps, int motionCount, long totalBytes, long bakedAtMs) {
-            this.exists = exists;
-            this.sampleFps = sampleFps;
-            this.motionCount = motionCount;
-            this.totalBytes = totalBytes;
-            this.bakedAtMs = bakedAtMs;
-        }
-
-        public static final BakeInfo NONE = new BakeInfo(false, 0, 0, 0L, 0L);
-    }
-
     public static final class StoryBackground {
         public final String id;
         public final String name;
@@ -69,25 +47,15 @@ public final class CharacterPack {
         public final String outfitName;
         public final String format;
         public final boolean hasPhysics;
-        public final boolean hasDeviceBake;
-        public final int bakedSampleFps;
-        public final int bakedMotionCount;
-        public final long bakedBytes;
-        public final long bakedAtMs;
         public final int voiceCount;
 
         public Summary(
                 String id,
                 String displayName,
                 String format,
-                boolean hasPhysics,
-                boolean hasDeviceBake,
-                int bakedSampleFps,
-                int bakedMotionCount,
-                long bakedBytes,
-                long bakedAtMs) {
+                boolean hasPhysics) {
             this(id, displayName, "MyGO!!!!!", id.split("-")[0], displayName, displayName,
-                    format, hasPhysics, hasDeviceBake, bakedSampleFps, bakedMotionCount, bakedBytes, bakedAtMs, 0);
+                    format, hasPhysics, 0);
         }
 
         public Summary(
@@ -99,11 +67,6 @@ public final class CharacterPack {
                 String outfitName,
                 String format,
                 boolean hasPhysics,
-                boolean hasDeviceBake,
-                int bakedSampleFps,
-                int bakedMotionCount,
-                long bakedBytes,
-                long bakedAtMs,
                 int voiceCount) {
             this.id = id;
             this.displayName = displayName;
@@ -113,11 +76,6 @@ public final class CharacterPack {
             this.outfitName = (outfitName == null || outfitName.isEmpty()) ? displayName : outfitName;
             this.format = format;
             this.hasPhysics = hasPhysics;
-            this.hasDeviceBake = hasDeviceBake;
-            this.bakedSampleFps = bakedSampleFps;
-            this.bakedMotionCount = bakedMotionCount;
-            this.bakedBytes = bakedBytes;
-            this.bakedAtMs = bakedAtMs;
             this.voiceCount = voiceCount;
         }
     }
@@ -134,10 +92,7 @@ public final class CharacterPack {
     public final String format;
     public final File mocFile;
     public final File physicsFile;
-    public final File bakedDir;
-    public final BakeInfo bakeInfo;
     public final List<File> textureFiles;
-    public final Map<String, List<File>> baseMotions;
     public final Map<String, List<File>> motions;
     public final Map<String, File> expressions;
     public final List<String> voices;
@@ -162,10 +117,7 @@ public final class CharacterPack {
             String format,
             File mocFile,
             File physicsFile,
-            File bakedDir,
-            BakeInfo bakeInfo,
             List<File> textureFiles,
-            Map<String, List<File>> baseMotions,
             Map<String, List<File>> motions,
             Map<String, File> expressions,
             List<String> voices,
@@ -188,10 +140,7 @@ public final class CharacterPack {
         this.format = format;
         this.mocFile = mocFile;
         this.physicsFile = physicsFile;
-        this.bakedDir = bakedDir;
-        this.bakeInfo = bakeInfo;
         this.textureFiles = Collections.unmodifiableList(textureFiles);
-        this.baseMotions = Collections.unmodifiableMap(baseMotions);
         this.motions = Collections.unmodifiableMap(motions);
         this.expressions = Collections.unmodifiableMap(expressions);
         this.voices = Collections.unmodifiableList(voices);
@@ -241,51 +190,6 @@ public final class CharacterPack {
         return list;
     }
 
-    public static File getBakedDirForFps(File charDir, int sampleFps) {
-        int fps = (sampleFps <= 10) ? 10 : (sampleFps <= 20 ? 15 : 30);
-        return new File(charDir, BAKED_SUBDIR + "_" + fps);
-    }
-
-    public static File resolveBestBakedDir(File charDir, int preferredFps) {
-        File preferred = getBakedDirForFps(charDir, preferredFps);
-        if (new File(preferred, BAKE_META_FILE).isFile()) {
-            return preferred;
-        }
-        int[] order = new int[]{15, 30, 10};
-        for (int fps : order) {
-            File candidate = getBakedDirForFps(charDir, fps);
-            if (new File(candidate, BAKE_META_FILE).isFile()) {
-                return candidate;
-            }
-        }
-        File legacy = new File(charDir, BAKED_SUBDIR);
-        if (new File(legacy, BAKE_META_FILE).isFile()) {
-            return legacy;
-        }
-        return preferred;
-    }
-
-    public static BakeInfo readBakeInfo(File charDir) {
-        int prefFps = DisplayStateHub.getConfig().bakeSampleFps;
-        File bakedDir = resolveBestBakedDir(charDir, prefFps);
-        File metaFile = new File(bakedDir, BAKE_META_FILE);
-        if (!metaFile.isFile()) {
-            return BakeInfo.NONE;
-        }
-        try {
-            JSONObject obj = new JSONObject(readText(metaFile));
-            return new BakeInfo(
-                    true,
-                    obj.optInt("sampleFps", 15),
-                    obj.optInt("motionCount", 0),
-                    obj.optLong("totalBytes", 0L),
-                    obj.optLong("bakedAt", 0L)
-            );
-        } catch (Throwable ignored) {
-            return BakeInfo.NONE;
-        }
-    }
-
     public static List<Summary> listAvailable(Context context) {
         List<Summary> result = new ArrayList<>();
         File charsDir = getCharactersDir(context);
@@ -310,10 +214,9 @@ public final class CharacterPack {
                 boolean hasPhysics = !physRel.isEmpty() && new File(dir, physRel).isFile();
                 JSONArray vArr = root.optJSONArray("voices");
                 int voiceCount = vArr != null ? vArr.length() : 0;
-                BakeInfo bake = readBakeInfo(dir);
                 result.add(new Summary(
                         id, displayName, band, memberId, memberName, outfitName, format, hasPhysics,
-                        bake.exists, bake.sampleFps, bake.motionCount, bake.totalBytes, bake.bakedAtMs, voiceCount));
+                        voiceCount));
             } catch (Throwable ignored) {}
         }
         Collections.sort(result, new Comparator<Summary>() {
@@ -340,11 +243,6 @@ public final class CharacterPack {
                 o.put("outfitName", s.outfitName);
                 o.put("format", s.format);
                 o.put("hasPhysics", s.hasPhysics);
-                o.put("hasDeviceBake", s.hasDeviceBake);
-                o.put("bakedSampleFps", s.bakedSampleFps);
-                o.put("bakedMotionCount", s.bakedMotionCount);
-                o.put("bakedBytes", s.bakedBytes);
-                o.put("bakedAtMs", s.bakedAtMs);
                 o.put("voiceCount", s.voiceCount);
                 arr.put(o);
             } catch (Throwable ignored) {}
@@ -371,29 +269,10 @@ public final class CharacterPack {
                         o.optString("outfitName", o.optString("displayName", id)),
                         o.optString("format", "cubism4"),
                         o.optBoolean("hasPhysics", false),
-                        o.optBoolean("hasDeviceBake", false),
-                        o.optInt("bakedSampleFps", 0),
-                        o.optInt("bakedMotionCount", 0),
-                        o.optLong("bakedBytes", 0L),
-                        o.optLong("bakedAtMs", 0L),
                         o.optInt("voiceCount", 0)));
             }
         } catch (Throwable ignored) {}
         return list;
-    }
-
-    public static String resolveActiveCharacterId(Context context) {
-        File configFile = new File(getRootDir(context), CONFIG_FILE);
-        if (!configFile.isFile()) {
-            return DEFAULT_CHARACTER_ID;
-        }
-        try {
-            JSONObject obj = new JSONObject(readText(configFile));
-            String active = obj.optString("activeCharacter", "").trim();
-            return active.isEmpty() ? DEFAULT_CHARACTER_ID : active;
-        } catch (Throwable ignored) {
-            return DEFAULT_CHARACTER_ID;
-        }
     }
 
     public static CharacterPack loadById(Context context, String id) throws Exception {
@@ -429,23 +308,15 @@ public final class CharacterPack {
             physicsFile = null;
         }
 
-        int prefFps = DisplayStateHub.getConfig().bakeSampleFps;
-        File bakedDir = resolveBestBakedDir(charDir, prefFps);
-        BakeInfo bakeInfo = readBakeInfo(charDir);
-
         List<File> textures = new ArrayList<>();
-        File bakedTexDir = new File(charDir, "baked_textures");
         JSONArray texArr = root.optJSONArray("textures");
         if (texArr != null) {
             for (int i = 0; i < texArr.length(); i++) {
-                File orig = new File(charDir, texArr.getString(i));
-                File bakedTex = new File(bakedTexDir, orig.getName() + ".webp");
-                textures.add(bakedTex.isFile() ? bakedTex : orig);
+                textures.add(new File(charDir, texArr.getString(i)));
             }
         }
 
-        Map<String, List<File>> baseMotions = new LinkedHashMap<>();
-        Map<String, List<File>> effectiveMotions = new LinkedHashMap<>();
+        Map<String, List<File>> motions = new LinkedHashMap<>();
         JSONObject motionsObj = root.optJSONObject("motions");
         if (motionsObj != null) {
             JSONArray names = motionsObj.names();
@@ -454,18 +325,12 @@ public final class CharacterPack {
                     String group = names.getString(i);
                     JSONArray arr = motionsObj.optJSONArray(group);
                     if (arr == null) continue;
-                    List<File> baseFiles = new ArrayList<>();
-                    List<File> effFiles = new ArrayList<>();
+                    List<File> files = new ArrayList<>();
                     for (int j = 0; j < arr.length(); j++) {
-                        String rel = arr.getString(j);
-                        File baseF = new File(charDir, rel);
-                        baseFiles.add(baseF);
-                        File bakedF = new File(bakedDir, rel);
-                        effFiles.add(bakedF.isFile() ? bakedF : baseF);
+                        files.add(new File(charDir, arr.getString(j)));
                     }
-                    if (!baseFiles.isEmpty()) {
-                        baseMotions.put(group, Collections.unmodifiableList(baseFiles));
-                        effectiveMotions.put(group, Collections.unmodifiableList(effFiles));
+                    if (!files.isEmpty()) {
+                        motions.put(group, Collections.unmodifiableList(files));
                     }
                 }
             }
@@ -534,11 +399,8 @@ public final class CharacterPack {
                 format,
                 mocFile,
                 physicsFile,
-                bakedDir,
-                bakeInfo,
                 textures,
-                baseMotions,
-                effectiveMotions,
+                motions,
                 expressions,
                 voices,
                 chargingVoice,

@@ -378,7 +378,15 @@ final class BackgroundMediaRenderer {
         GLES20.glUniform1f(uBrightness, brightness);
         GLES20.glUniform1f(uAspect, (float) Math.max(1, viewWidth) / (float) Math.max(1, viewHeight));
 
+        // The wave shader discards outside x=[0.219, 0.901] and y=[0, 0.315] (GL bottom origin).
+        // Keep a guard band so scissoring only removes pixels that are already discarded.
+        int left = viewWidth / 5;
+        int right = viewWidth - viewWidth / 12;
+        int top = viewHeight / 3 + 1;
+        GLES20.glScissor(left, 0, right - left, top);
+        GLES20.glEnable(GLES20.GL_SCISSOR_TEST);
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
 
         GLES20.glDisableVertexAttribArray(aPos);
         GLES20.glDisableVertexAttribArray(aTex);

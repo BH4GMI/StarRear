@@ -31,24 +31,30 @@ import com.live2d.sdk.cubism.framework.rendering.android.CubismShaderAndroid;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.LinkedHashSet;
 import java.util.Set;
+import java.nio.charset.StandardCharsets;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 /**
  * Native OpenGL ES 2.0 Live2D renderer for MIUI rear screen.
  * - Zero Chromium/WebView overhead.
- * - Offline-baked motions (device-baked priority over packaged motions).
  * - Live hot-swap, background color, framing, interaction switches, and timed idle actions.
  */
 public final class Live2dSceneRenderer implements SceneRenderer {
     private static final String TAG = "RearNativeL2D";
+    private static final java.util.concurrent.ExecutorService CATALOG_EXECUTOR =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
     private static final String MODULE_PKG = "io.github.rearnative";
     private static final int CAMERA_CUTOUT_PX = 296;
     private static final float CAMERA_CUTOUT_FRACTION = CAMERA_CUTOUT_PX / 904f;
@@ -112,11 +118,15 @@ public final class Live2dSceneRenderer implements SceneRenderer {
     private int lastHourlyTriggeredHour = -1;
     private long lastHourlyMinuteBucket = -1L;
     private final RearTouchGesture touchGesture = new RearTouchGesture();
-    private final java.util.concurrent.atomic.AtomicReference<RearTouchGesture.Position> pendingTap =
-            new java.util.concurrent.atomic.AtomicReference<>();
+    private RearTouchGesture.Tap earlyTap;
+    private RearLive2dModel earlyTapModel;
+    private String earlyTapAction;
+    private boolean earlyTapSecond;
+    private final int doubleTapSlop;
     private volatile String pendingAction = null;
 
-    // Smooth transition state (AOD/PAUSED/baked <-> ACTIVE live rendering)
+    // Smooth transition state for AOD, paused and active rendering.
+    private double aodBackgroundFadeStartSec;
     private DisplayStateHub.RenderMode lastMode = null;
     private float currentBrightness = 1.0f;
     private float startBrightness = 1.0f;
@@ -136,6 +146,7 @@ public final class Live2dSceneRenderer implements SceneRenderer {
     private float physicsAnimDuration = 0.0f;
 
     public Live2dSceneRenderer(Context context) {
+        doubleTapSlop = android.view.ViewConfiguration.get(context).getScaledDoubleTapSlop();
         this.context = context.getApplicationContext() != null
                 ? context.getApplicationContext()
                 : context;
@@ -161,7 +172,7 @@ public final class Live2dSceneRenderer implements SceneRenderer {
             while (GLES20.glGetError() != GLES20.GL_NO_ERROR) {
                 // Drain stale GL errors across context switches
             }
-            scanAndReportCharacters();
+            CATALOG_EXECUTOR.execute(this::scanAndReportCharacters);
 
             RearConfig cfg = DisplayStateHub.getConfig();
             loadCharacterIntoGl(cfg.activeCharacter, cfg);
@@ -243,7 +254,10 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         }
         lastTimeSec = timeSeconds;
 
-        updateModeTransitions(mode, cfg, resumedFromPause, dt);
+        if (mode == DisplayStateHub.RenderMode.AOD && lastMode != mode) {
+            voicePlayer.stop();
+        }
+        updateModeTransitions(mode, cfg, resumedFromPause, dt, timeSeconds);
 
         // External event trigger (e.g. power connected easter egg)
         int eventTok = DisplayStateHub.getEventActionToken();
@@ -295,8 +309,6 @@ public final class Live2dSceneRenderer implements SceneRenderer {
             }
         }
 
-        RearTouchGesture.Position tap = pendingTap.getAndSet(null);
-        if (tap != null && cfg.touchActionEnabled) queueTapAction(tap.x, cfg);
         String action = pendingAction;
         if (action != null) {
             pendingAction = null;
@@ -307,6 +319,7 @@ public final class Live2dSceneRenderer implements SceneRenderer {
             pendingAction2 = null;
             l2dModel2.triggerAction(action2);
         }
+        updateTapAction(cfg, mode, android.os.SystemClock.uptimeMillis());
         String voiceFile = pendingVoiceFile;
         if (voiceFile != null) {
             int slot = pendingVoiceSlot;
@@ -347,17 +360,16 @@ public final class Live2dSceneRenderer implements SceneRenderer {
 
         boolean allowWave = (mode != DisplayStateHub.RenderMode.PAUSED);
         boolean isAodMode = (mode == DisplayStateHub.RenderMode.AOD);
-        // Only suppress false music-trigger if no external music was playing before voice started
-        boolean suppressWave = voiceCooldown && !musicWasPlayingBeforeVoice;
+        // A recognized music session may start while the character is still speaking.
+        boolean suppressWave = voiceCooldown && !musicWasPlayingBeforeVoice
+                && !DisplayStateHub.isMusicLyricActive();
         audioSpectrum.update(cfg.waveEnabled, allowWave, suppressWave, isAodMode, dt, timeSeconds);
 
         float swayBlend = (cfg.waveEnabled && !suppressWave)
-                ? (audioSpectrum.getMusicBlend() * audioSpectrum.getSwayAmpFactor()) : 0f;
+                ? (audioSpectrum.getMusicBlend() * audioSpectrum.getSwayAmpFactor() * 0.9f) : 0f;
         float swayPhase = audioSpectrum.getSwayPhase();
         float nodPhase = audioSpectrum.getNodPhase();
-        float halfTimeMix = audioSpectrum.getHalfTimeMix();
         boolean isAodSway = audioSpectrum.isAodSway();
-        float bassEnergy = audioSpectrum.getBassEnergy();
         float beatPulse = audioSpectrum.getBeatPulse();
 
         float lipLevel = voicePlayer.sampleLipSync(dt);
@@ -367,8 +379,7 @@ public final class Live2dSceneRenderer implements SceneRenderer {
 
         float physicsWeight = currentPhysicsWeight;
         DisplayStateHub.MusicWallpaper wallpaper = DisplayStateHub.getMusicWallpaper();
-        boolean snapshotAllowed = !mirrorPass && (mode == DisplayStateHub.RenderMode.AOD
-                || mode == DisplayStateHub.RenderMode.IDLE)
+        boolean snapshotAllowed = !mirrorPass && mode == DisplayStateHub.RenderMode.AOD && cfg.dimFreeze
                 && gaze == null && !l2dModel.isLookSettling()
                 && (l2dModel2 == null || !l2dModel2.isLookSettling())
                 && action == null && action2 == null && !voiceCooldown
@@ -382,9 +393,10 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         }
         boolean cached = snapshotAllowed && characterSnapshot.matches(viewWidth, viewHeight);
         if (!cached) {
-            l2dModel.update(dt, physicsWeight, swayBlend, swayPhase, nodPhase, halfTimeMix, isAodSway, bassEnergy, beatPulse, lip1);
+            float ambientScale = !isAodMode ? 1.0f : (cfg.dimFreeze ? 0.0f : 0.72f);
+            l2dModel.update(dt, physicsWeight, swayBlend, swayPhase, nodPhase, ambientScale, isAodSway, beatPulse, lip1, 0f);
             if (l2dModel2 != null) {
-                l2dModel2.update(dt, currentPhysicsWeight, swayBlend * 0.88f, swayPhase + 0.85f, nodPhase + 0.42f, halfTimeMix, isAodSway, bassEnergy, beatPulse, lip2);
+                l2dModel2.update(dt, currentPhysicsWeight, swayBlend * 0.88f, swayPhase + 0.85f, nodPhase + 0.42f, ambientScale, isAodSway, beatPulse, lip2, 2.1f);
             }
         }
 
@@ -413,6 +425,7 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         if (musicWallpaper) {
             musicBackdrop.drawBackdrop(cfg.bgColor, wallpaper, viewWidth, viewHeight, bgScale, (float) timeSeconds);
         } else {
+            musicBackdrop.releaseLyrics();
             bgMedia.draw(viewWidth, viewHeight, bgScale);
         }
         if (cfg.waveEnabled && allowWave) {
@@ -445,7 +458,7 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         }
 
         // Draw optional Name / Time HUD badges (no debug subtitle)
-        badgeRenderer.draw(cfg, pack != null ? pack.displayName : "", "",
+        badgeRenderer.draw(cfg, pack != null ? pack.displayName : "",
                 viewWidth, viewHeight, lyricWaveBright, !musicWallpaper);
 
         if (!firstFrameLogged) {
@@ -455,8 +468,8 @@ public final class Live2dSceneRenderer implements SceneRenderer {
             CubismRendererAndroid cra = l2dModel.getAndroidRenderer();
             float[] m = mvp.getArray();
             Log.i(TAG, String.format(
-                    "First frame diag: char=%s baked=%s canvas=%.2fx%.2f drawables=%d drawn=%d culled=%d blend=%s mask=%s mvp=[%.3f,%.3f,tx=%.3f,ty=%.3f] glErr=0x%x",
-                    pack.id, pack.bakeInfo.exists, cm.getCanvasWidth(), cm.getCanvasHeight(),
+                    "First frame diag: char=%s canvas=%.2fx%.2f drawables=%d drawn=%d culled=%d blend=%s mask=%s mvp=[%.3f,%.3f,tx=%.3f,ty=%.3f] glErr=0x%x",
+                    pack.id, cm.getCanvasWidth(), cm.getCanvasHeight(),
                     cm.getDrawableCount(), cra.getLastDrawnCount(), cra.getLastCulledCount(),
                     cm.isBlendModeEnabled(), cm.isUsingMasking(),
                     m[0], m[5], m[12], m[13], glErr));
@@ -483,49 +496,80 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         float x = Math.max(0f, Math.min(1f, normalizedX));
         float y = Math.max(0f, Math.min(1f, normalizedY));
         if (actionMasked == MotionEvent.ACTION_DOWN) {
-            touchGesture.down(x, y, width, height, eventTime);
+            touchGesture.down(x, y, width, height, eventTime, doubleTapSlop);
         } else if (actionMasked == MotionEvent.ACTION_MOVE) {
             touchGesture.move(x, y, eventTime);
         } else if (actionMasked == MotionEvent.ACTION_UP) {
-            RearTouchGesture.Position tap = touchGesture.up(x, y, eventTime);
-            if (tap != null) pendingTap.set(tap);
+            touchGesture.up(x, y, eventTime, android.view.ViewConfiguration.getDoubleTapTimeout());
         } else if (actionMasked == MotionEvent.ACTION_CANCEL) {
             touchGesture.cancel();
         }
     }
 
-    private void queueTapAction(float normalizedX, RearConfig cfg) {
-        Log.d(TAG, "Touch tap confirmed");
-        boolean hitSecond = false;
+    private void updateTapAction(RearConfig cfg, DisplayStateHub.RenderMode mode, long now) {
+        boolean allowTap = cfg.touchActionEnabled && (mode == DisplayStateHub.RenderMode.ACTIVE
+                || mode == DisplayStateHub.RenderMode.IDLE);
+        if (mode == DisplayStateHub.RenderMode.AOD || mode == DisplayStateHub.RenderMode.PAUSED) {
+            touchGesture.cancel();
+            l2dModel.cancelTapAction();
+            if (l2dModel2 != null) l2dModel2.cancelTapAction();
+        } else if (!cfg.touchActionEnabled) {
+            touchGesture.cancelPendingTap();
+        }
+        if (earlyTap != null) {
+            RearLive2dModel currentModel = earlyTapSecond ? l2dModel2 : l2dModel;
+            if (earlyTapModel != currentModel) {
+                clearEarlyTap();
+            } else if (!allowTap || earlyTap.cancelled) {
+                earlyTapModel.cancelTapAction();
+                clearEarlyTap();
+            } else if (now > earlyTap.confirmAfter) {
+                confirmEarlyTap(cfg);
+            }
+        }
+        if (!allowTap || earlyTap != null) return;
+        RearTouchGesture.Tap tap = touchGesture.takeReadyTap(now);
+        if (tap == null || tap.cancelled) return;
+
+        earlyTapSecond = false;
         if (cfg.duoEnabled && pack2 != null && l2dModel2 != null) {
             float aspect = (float) viewWidth / (float) Math.max(1, viewHeight);
-            float touchModelX = (normalizedX * 2.0f - 1.0f) * aspect - CAMERA_CUTOUT_FRACTION * aspect;
-            float x1 = (pack != null ? pack.offsetX : 0f) + cfg.offsetXDelta;
+            float touchModelX = (tap.x * 2.0f - 1.0f) * aspect - CAMERA_CUTOUT_FRACTION * aspect;
+            float x1 = pack.offsetX + cfg.offsetXDelta;
             float x2 = pack2.offsetX + cfg.secondOffsetX;
-            hitSecond = Math.abs(touchModelX - x2) < Math.abs(touchModelX - x1);
+            earlyTapSecond = Math.abs(touchModelX - x2) < Math.abs(touchModelX - x1);
         }
-        if (hitSecond && pack2 != null) {
-            String act = pickAllInteractionAction(pack2, interactionIndex2);
-            if (act != null) {
+        earlyTapModel = earlyTapSecond ? l2dModel2 : l2dModel;
+        CharacterPack targetPack = earlyTapSecond ? pack2 : pack;
+        earlyTapAction = pickAllInteractionAction(targetPack, earlyTapSecond ? interactionIndex2 : interactionIndex);
+        earlyTap = tap;
+
+        if (earlyTapAction != null) earlyTapModel.startEarlyTapAction(earlyTapAction);
+        if (now > tap.confirmAfter) confirmEarlyTap(cfg);
+    }
+
+    private void confirmEarlyTap(RearConfig cfg) {
+        if (earlyTapAction != null) {
+            earlyTapModel.confirmEarlyTapAction(earlyTapAction);
+            if (earlyTapSecond) {
                 interactionIndex2++;
-                pendingAction2 = act;
-            }
-            if (cfg.voiceEnabled && !pack2.voices.isEmpty() && shouldPlayVoiceForAction(act)) {
-                pendingVoiceSlot = 1;
-                pendingVoiceFile = pickVoiceFile(pack2, cfg, interactionIndex2);
-            }
-        } else if (pack != null) {
-            String act = pickAllInteractionAction(pack, interactionIndex);
-            if (act != null) {
+            } else {
                 interactionIndex++;
-                pendingAction = act;
                 lastAutoActionSec = lastTimeSec;
             }
-            if (cfg.voiceEnabled && !pack.voices.isEmpty() && shouldPlayVoiceForAction(act)) {
-                pendingVoiceSlot = 0;
-                pendingVoiceFile = pickVoiceFile(pack, cfg, interactionIndex);
-            }
         }
+        CharacterPack targetPack = earlyTapSecond ? pack2 : pack;
+        if (cfg.voiceEnabled && !targetPack.voices.isEmpty() && shouldPlayVoiceForAction(earlyTapAction)) {
+            pendingVoiceSlot = earlyTapSecond ? 1 : 0;
+            pendingVoiceFile = pickVoiceFile(targetPack, cfg, earlyTapSecond ? interactionIndex2 : interactionIndex);
+        }
+        clearEarlyTap();
+    }
+
+    private void clearEarlyTap() {
+        earlyTap = null;
+        earlyTapModel = null;
+        earlyTapAction = null;
     }
 
     private static boolean shouldPlayVoiceForAction(String action) {
@@ -705,7 +749,7 @@ public final class Live2dSceneRenderer implements SceneRenderer {
 
         Log.i(TAG, "Loaded Live2D character: " + pack.id
                 + " (baseScale=" + pack.displayScale + ", mul=" + cfg.scaleMultiplier
-                + ", baked=" + pack.bakeInfo.exists + ", textures=" + glTextureCount + ")");
+                + ", textures=" + glTextureCount + ")");
     }
 
     private void scanAndReportCharacters() {
@@ -857,15 +901,7 @@ public final class Live2dSceneRenderer implements SceneRenderer {
     }
 
     private static byte[] readFileBytes(File file) throws IOException {
-        try (FileInputStream in = new FileInputStream(file);
-             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            byte[] buf = new byte[16384];
-            int n;
-            while ((n = in.read(buf)) >= 0) {
-                out.write(buf, 0, n);
-            }
-            return out.toByteArray();
-        }
+        return Files.readAllBytes(file.toPath());
     }
 
     private void resetTransitionState() {
@@ -880,11 +916,18 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         physicsAnimDuration = 0.0f;
     }
 
+    @Override
+    public boolean isAodBackgroundFading() {
+        return !useFallback && lastMode == DisplayStateHub.RenderMode.AOD
+                && brightAnimElapsed < brightAnimDuration;
+    }
+
     private void updateModeTransitions(
             DisplayStateHub.RenderMode mode,
             RearConfig cfg,
             boolean resumedFromPause,
-            float dt) {
+            float dt,
+            double timeSeconds) {
         // Keep character brightness at 1.0 in AOD so AOD -> ACTIVE never flashes dark
         float wantBright = 1.0f;
         float wantBg = (mode == DisplayStateHub.RenderMode.AOD) ? cfg.aodBgBrightness : cfg.bgBrightness;
@@ -928,12 +971,13 @@ public final class Live2dSceneRenderer implements SceneRenderer {
                 brightAnimDuration = 0.28f;
             } else if (modeChanged || brightTargetChanged) {
                 if (mode == DisplayStateHub.RenderMode.AOD) {
-                    // Snap immediately to AOD dim levels on the very first AOD frame (works with dimFreeze too)
                     startBrightness = currentBrightness = targetBrightness = wantBright;
-                    startBgScale = currentBgScale = targetBgScale = wantBg;
+                    startBgScale = currentBgScale;
+                    targetBgScale = wantBg;
                     startLyricScale = currentLyricScale = targetLyricScale = wantLyric;
-                    brightAnimElapsed = 1.0f;
-                    brightAnimDuration = 0.0f;
+                    aodBackgroundFadeStartSec = timeSeconds;
+                    brightAnimElapsed = 0.0f;
+                    brightAnimDuration = startBgScale == targetBgScale ? 0.0f : 0.75f;
                 } else {
                     startBrightness = currentBrightness;
                     targetBrightness = wantBright;
@@ -967,7 +1011,10 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         }
 
         if (brightAnimDuration > 0.0f && brightAnimElapsed < brightAnimDuration) {
-            brightAnimElapsed = Math.min(brightAnimDuration, brightAnimElapsed + dt);
+            float elapsed = mode == DisplayStateHub.RenderMode.AOD
+                    ? (float) (timeSeconds - aodBackgroundFadeStartSec)
+                    : brightAnimElapsed + dt;
+            brightAnimElapsed = Math.min(brightAnimDuration, elapsed);
             float t = brightAnimElapsed / brightAnimDuration;
             float easeOut = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
             currentBrightness = startBrightness + (targetBrightness - startBrightness) * easeOut;
@@ -995,11 +1042,7 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         private final Map<String, CubismExpressionMotion> expressionCache = new HashMap<>();
         private CubismPhysics physics;
         private int[] physicsParamIndices = new int[0];
-        private float[] bakedParamSnapshot = new float[0];
-        private PartialBakeLut.RhythmLut rhythmLut;
-        private int[] rhythmParamIndices;
-        private PartialBakeLut.LookLut lookLut;
-        private int[] lookParamIndices;
+        private float[] physicsParamSnapshot = new float[0];
         private int idxMouthOpenY = -1;
         private int idxAngleX = -1;
         private int idxAngleY = -1;
@@ -1027,8 +1070,17 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         private float headReturnX, headReturnY;
         private float bodyReturnX, bodyReturnY;
         private boolean playingInteraction = false;
+        private boolean playingTapAction;
+        private float[] earlyTapParameters;
         private float interactionBlend = 0.0f;
         private float dragFocus = 0.0f;
+        private float idleClock = 0.0f;
+        private float idleGazeTimer = 2.4f;
+        private float idleGazeTargetX = 0.0f;
+        private float idleGazeTargetY = 0.0f;
+        private float idleGazeX = 0.0f;
+        private float idleGazeY = 0.0f;
+        private int idleGazeStep = 0;
 
         RearLive2dModel(CharacterPack pack) {
             this.pack = pack;
@@ -1062,23 +1114,11 @@ public final class Live2dSceneRenderer implements SceneRenderer {
             idxEyeBallY = cmInit.getParameterIndex(ids.getId(CubismDefaultParameterId.ParameterId.EYE_BALL_Y.getId()));
             idxBreath = cmInit.getParameterIndex(ids.getId(CubismDefaultParameterId.ParameterId.BREATH.getId()));
 
-            // Load modular partial-bake LUTs (rhythm sway + look drag) for zero-CPU runtime composition
-            rhythmLut = PartialBakeLut.RhythmLut.load(new File(pack.bakedDir, PartialBakeLut.RHYTHM_LUT_FILE));
-            if (rhythmLut != null) {
-                rhythmParamIndices = rhythmLut.resolveIndices(getModel());
-            }
-            lookLut = PartialBakeLut.LookLut.load(new File(pack.bakedDir, PartialBakeLut.LOOK_LUT_FILE));
-            if (lookLut != null) {
-                lookParamIndices = lookLut.resolveIndices(getModel());
-            }
-
-            if (hasFullPartialBake()) {
-                Log.i(TAG, "Partial-bake FULL active for " + pack.id + " (motions + rhythmLUT + lookLUT, 0-CPU physics)");
-            } else if (pack.physicsFile != null && pack.physicsFile.isFile()) {
+            if (pack.physicsFile != null && pack.physicsFile.isFile()) {
                 try {
                     byte[] physBytes = readFileBytes(pack.physicsFile);
                     physics = CubismPhysics.create(physBytes);
-                    Set<String> outIds = PhysicsBaker.extractPhysicsOutputParamIds(physBytes);
+                    Set<String> outIds = extractPhysicsOutputParamIds(physBytes);
                     List<Integer> idxList = new ArrayList<>();
                     CubismModel cm = getModel();
                     for (String pid : outIds) {
@@ -1091,13 +1131,13 @@ public final class Live2dSceneRenderer implements SceneRenderer {
                     for (int i = 0; i < idxList.size(); i++) {
                         physicsParamIndices[i] = idxList.get(i);
                     }
-                    bakedParamSnapshot = new float[physicsParamIndices.length];
+                    physicsParamSnapshot = new float[physicsParamIndices.length];
                     physics.stabilization(cm);
                 } catch (Throwable t) {
                     Log.w(TAG, "Failed to initialize live CubismPhysics for " + pack.id, t);
                     physics = null;
                     physicsParamIndices = new int[0];
-                    bakedParamSnapshot = new float[0];
+                    physicsParamSnapshot = new float[0];
                 }
             }
 
@@ -1105,6 +1145,31 @@ public final class Live2dSceneRenderer implements SceneRenderer {
             setupRenderer(renderer);
             getAndroidRenderer().setDrawableClippingMaskBufferSize(256.0f, 256.0f);
             getAndroidRenderer().setAnisotropy(0.0f);
+        }
+
+        private static Set<String> extractPhysicsOutputParamIds(byte[] physBytes) throws Exception {
+            Set<String> out = new LinkedHashSet<>();
+            JSONObject root = new JSONObject(new String(physBytes, StandardCharsets.UTF_8));
+            JSONArray settings = root.optJSONArray("PhysicsSettings");
+            if (settings == null) return out;
+            for (int i = 0; i < settings.length(); i++) {
+                JSONObject item = settings.optJSONObject(i);
+                if (item == null) continue;
+                JSONArray outputs = item.optJSONArray("Output");
+                if (outputs == null) outputs = item.optJSONArray("Outputs");
+                if (outputs == null) continue;
+                for (int j = 0; j < outputs.length(); j++) {
+                    JSONObject o = outputs.optJSONObject(j);
+                    if (o == null) continue;
+                    JSONObject dest = o.optJSONObject("Destination");
+                    if (dest == null) continue;
+                    String id = dest.optString("Id", "");
+                    if (!id.isEmpty()) {
+                        out.add(id);
+                    }
+                }
+            }
+            return out;
         }
 
         void applyFraming(float scaleMul, float offsetXDelta, float offsetYDelta) {
@@ -1115,10 +1180,6 @@ public final class Live2dSceneRenderer implements SceneRenderer {
 
         CubismRendererAndroid getAndroidRenderer() {
             return getRenderer();
-        }
-
-        boolean hasFullPartialBake() {
-            return pack.bakeInfo.exists && rhythmLut != null && lookLut != null;
         }
 
         boolean isPlayingInteraction() {
@@ -1194,16 +1255,8 @@ public final class Live2dSceneRenderer implements SceneRenderer {
             }
         }
 
-        String getActiveBakeSubtitle() {
-            if (pack == null || !pack.bakeInfo.exists) return "";
-            if (hasFullPartialBake()) {
-                return "BAKE " + pack.bakeInfo.sampleFps + "fps · FULL";
-            }
-            return "BAKE " + pack.bakeInfo.sampleFps + "fps · MOTION";
-        }
-
         boolean hasPhysics() {
-            return !hasFullPartialBake() && physics != null && physicsParamIndices.length > 0;
+            return physics != null && physicsParamIndices.length > 0;
         }
 
         void stabilizePhysicsForWake() {
@@ -1225,8 +1278,8 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         }
 
         void update(float deltaTimeSeconds, float livePhysicsWeight,
-                    float swayBlend, float swayPhase, float nodPhase, float halfTimeMix, boolean isAodSway,
-                    float bassEnergy, float beatPulse, float lipSyncLevel) {
+                    float swayBlend, float swayPhase, float nodPhase, float ambientScale, boolean isAodSway,
+                    float beatPulse, float lipSyncLevel, float phaseOffset) {
             CubismModel m = getModel();
             if (m == null) return;
 
@@ -1234,6 +1287,7 @@ public final class Live2dSceneRenderer implements SceneRenderer {
             if (motionManager.isFinished()) {
                 if (playingInteraction) {
                     playingInteraction = false;
+                    playingTapAction = false;
                     resetToNeutralExpression();
                 }
                 playIdle(PRIORITY_IDLE);
@@ -1278,9 +1332,9 @@ public final class Live2dSceneRenderer implements SceneRenderer {
             float focusRate = targetDragFocus > dragFocus ? 5.0f : 2.2f;
             dragFocus += (targetDragFocus - dragFocus) * Math.min(1.0f, deltaTimeSeconds * focusRate);
 
-            // Keep natural groove alive during actions (38-55%) & drag (42-62%) so transitions feel effortless
-            float bodySwayW = swayBlend * (1.0f - 0.45f * actEnv) * (1.0f - 0.38f * dragFocus);
-            float headSwayW = swayBlend * (1.0f - 0.62f * actEnv) * (1.0f - 0.58f * dragFocus);
+            // Keep the beat visible during tap actions while still giving the motion priority.
+            float bodySwayW = swayBlend * (1.0f - 0.24f * actEnv) * (1.0f - 0.38f * dragFocus);
+            float headSwayW = swayBlend * (1.0f - 0.43f * actEnv) * (1.0f - 0.58f * dragFocus);
             float vorSwayW = swayBlend * (1.0f - 0.80f * actEnv) * (1.0f - 0.85f * dragFocus);
 
             if (bodySwayW > 0.008f || headSwayW > 0.008f) {
@@ -1295,14 +1349,17 @@ public final class Live2dSceneRenderer implements SceneRenderer {
                 float headX = yawWave * 3.6f * slowEnv * headSwayW;
                 float bodyX = bodyWave * 1.4f * slowEnv * bodySwayW;
 
-                // Asymmetric crisp-down / soft-up beat nod (true 1x BPM, off in AOD)
-                float beatDip = 0f;
+                float headY = -beatPulse * 1.8f;
+                float bodyY = -beatPulse * 0.7f;
                 if (!isAodSway) {
+                    // The head marks the beat sharply. The torso follows with a softer, delayed pulse.
                     float c = 0.5f + 0.5f * (float) Math.cos(nodPhase);
-                    beatDip = (float) Math.pow(c, 1.65) - 0.36f;
+                    float headDip = (float) Math.pow(c, 1.65) - 0.36f;
+                    headY = -headDip * 4.8f - beatPulse * 2.2f;
+                    bodyY = -0.78f * (float) Math.cos(nodPhase - 0.55f) - beatPulse * 0.35f;
                 }
-                float headY = (-beatDip * 3.4f - beatPulse * 1.8f) * headSwayW;
-                float bodyY = (-beatDip * 1.0f - beatPulse * 0.7f) * bodySwayW;
+                headY *= headSwayW;
+                bodyY *= bodySwayW;
 
                 addSoftClamped(m, idxAngleZ, headZ, 28.0f);
                 addSoftClamped(m, idxBodyAngleZ, bodyZ, 10.0f);
@@ -1322,19 +1379,80 @@ public final class Live2dSceneRenderer implements SceneRenderer {
                 }
             }
 
-            // Compose partial-baked physics LUTs on demand (zero real-time physics CPU!)
-            if (hasFullPartialBake()) {
-                if (bodySwayW > 0.01f && rhythmLut != null) {
-                    // Yield rhythm hair physics to lookLut near screen edges to prevent double-stacking
-                    float amp = bodySwayW * (0.55f + 0.65f * bassEnergy) * (1.0f - 0.55f * dragMag);
-                    rhythmLut.applyAdditive(m, rhythmParamIndices, swayPhase, amp);
+            // Ambient living idle while not frozen and not driven by music sway:
+            // organic breathing, gentle posture/head drift, and occasional subtle gaze glances.
+            if (ambientScale > 0.01f) {
+                float stepDt = Math.min(0.15f, Math.max(0f, deltaTimeSeconds));
+                idleClock += stepDt;
+                idleGazeTimer -= stepDt;
+                if (idleGazeTimer <= 0f) {
+                    idleGazeStep++;
+                    if ((idleGazeStep & 1) == 1) {
+                        // Deterministic pseudo-random glance target (zero allocation)
+                        float h1 = (float) Math.sin(idleGazeStep * 12.9898 + phaseOffset * 4.13) * 43758.5453f;
+                        float r1 = h1 - (float) Math.floor(h1);
+                        float h2 = (float) Math.sin(idleGazeStep * 78.233 + phaseOffset * 7.71) * 24634.6345f;
+                        float r2 = h2 - (float) Math.floor(h2);
+                        float dir = (r1 < 0.5f) ? -1f : 1f;
+                        idleGazeTargetX = dir * (0.24f + 0.26f * Math.abs(r1 * 2f - 1f));
+                        idleGazeTargetY = -0.10f + 0.34f * r2;
+                        idleGazeTimer = 1.6f + 1.1f * r2;
+                    } else {
+                        idleGazeTargetX = 0f;
+                        idleGazeTargetY = 0f;
+                        float h3 = (float) Math.sin(idleGazeStep * 37.719 + phaseOffset * 2.31) * 19341.231f;
+                        float r3 = h3 - (float) Math.floor(h3);
+                        idleGazeTimer = 2.6f + 1.8f * r3;
+                    }
                 }
-                if (lookLut != null) {
-                    lookLut.applyAdditive(m, lookParamIndices, headDragX * lookHeadW, headDragY * lookHeadW);
+                float gazeAlpha = (float) -Math.expm1(-stepDt / 0.16);
+                idleGazeX += (idleGazeTargetX - idleGazeX) * gazeAlpha;
+                idleGazeY += (idleGazeTargetY - idleGazeY) * gazeAlpha;
+
+                float ambientBase = ambientScale * Math.max(0f, 1.0f - Math.min(1.0f, swayBlend * 1.15f));
+                float ambientBodyW = ambientBase * (1.0f - 0.55f * actEnv) * (1.0f - 0.50f * dragFocus);
+                float ambientHeadW = ambientBase * (1.0f - 0.72f * actEnv) * (1.0f - 0.75f * dragFocus);
+                float ambientEyeW = ambientBase * (1.0f - 0.85f * actEnv) * (1.0f - 0.90f * dragFocus);
+
+                if (ambientBodyW > 0.01f || ambientHeadW > 0.01f) {
+                    float t = idleClock + phaseOffset;
+                    float breath = 0.5f - 0.5f * (float) Math.cos(t * 1.65);
+
+                    float bodyZ = (0.65f * (float) Math.sin(t * 0.88)
+                            + 0.35f * (float) Math.sin(t * 0.53 + 1.1)) * 1.65f * ambientBodyW;
+                    float bodyX = (0.60f * (float) Math.sin(t * 0.67 + 0.5)
+                            + 0.40f * (float) Math.sin(t * 0.41 + 2.3)) * 1.35f * ambientBodyW;
+                    float bodyY = (breath - 0.5f) * 1.30f * ambientBodyW;
+
+                    float headZ = (0.65f * (float) Math.sin(t * 0.88 - 0.35)
+                            + 0.35f * (float) Math.sin(t * 0.53 + 0.75)) * 3.60f * ambientHeadW;
+                    float headX = ((0.60f * (float) Math.sin(t * 0.67 + 0.15)
+                            + 0.40f * (float) Math.sin(t * 0.41 + 1.95)) * 4.20f
+                            + idleGazeX * 4.6f) * ambientHeadW;
+                    float headY = ((0.55f * (float) Math.sin(t * 0.79 + 0.9)
+                            + 0.45f * (float) Math.cos(t * 1.65 - 0.4)) * 2.00f
+                            + idleGazeY * 3.2f) * ambientHeadW;
+
+                    addSoftClamped(m, idxBodyAngleZ, bodyZ, 10.0f);
+                    addSoftClamped(m, idxBodyAngleX, bodyX, 10.0f);
+                    addSoftClamped(m, idxBodyAngleY, bodyY, 10.0f);
+                    addSoftClamped(m, idxAngleZ, headZ, 28.0f);
+                    addSoftClamped(m, idxAngleX, headX, 28.0f);
+                    addSoftClamped(m, idxAngleY, headY, 28.0f);
+
+                    if (idxBreath >= 0 && ambientBodyW > 0.01f) {
+                        m.addParameterValue(idxBreath, breath * 0.36f * ambientBodyW);
+                    }
+                    if (ambientEyeW > 0.01f) {
+                        if (idxEyeBallX >= 0) m.addParameterValue(idxEyeBallX, idleGazeX * 0.68f * ambientEyeW);
+                        if (idxEyeBallY >= 0) m.addParameterValue(idxEyeBallY, idleGazeY * 0.58f * ambientEyeW);
+                    }
                 }
-            } else if (physics != null && livePhysicsWeight > 0.001f) {
+            }
+
+            if (physics != null && livePhysicsWeight > 0.001f) {
                 for (int i = 0; i < physicsParamIndices.length; i++) {
-                    bakedParamSnapshot[i] = m.getParameterValue(physicsParamIndices[i]);
+                    physicsParamSnapshot[i] = m.getParameterValue(physicsParamIndices[i]);
                 }
                 physics.evaluate(m, deltaTimeSeconds);
                 if (livePhysicsWeight < 0.999f) {
@@ -1342,7 +1460,7 @@ public final class Live2dSceneRenderer implements SceneRenderer {
                         int idx = physicsParamIndices[i];
                         float liveVal = m.getParameterValue(idx);
                         m.setParameterValue(idx,
-                                bakedParamSnapshot[i] + (liveVal - bakedParamSnapshot[i]) * livePhysicsWeight);
+                                physicsParamSnapshot[i] + (liveVal - physicsParamSnapshot[i]) * livePhysicsWeight);
                     }
                 }
             }
@@ -1368,20 +1486,59 @@ public final class Live2dSceneRenderer implements SceneRenderer {
 
         void triggerAction(String actionName) {
             if (actionName == null || actionName.isEmpty()) return;
-            boolean started = startMotionGroup(actionName, 0, PRIORITY_FORCE, false);
+            if (startMotionGroup(actionName, 0, PRIORITY_FORCE, false)) {
+                playingInteraction = true;
+                playingTapAction = false;
+                applyInteractionExpression(actionName);
+            }
+        }
+
+        void startEarlyTapAction(String actionName) {
+            CubismModel model = getModel();
+            if (earlyTapParameters == null) earlyTapParameters = new float[model.getParameterCount()];
+            model.loadParameters();
+            for (int i = 0; i < earlyTapParameters.length; i++) {
+                earlyTapParameters[i] = model.getParameterValue(i);
+            }
+            if (startMotionGroup(actionName, 0, PRIORITY_FORCE, false)) {
+                playingInteraction = true;
+                playingTapAction = true;
+                Log.d(TAG, "Early tap action: " + actionName);
+            }
+        }
+
+        void confirmEarlyTapAction(String actionName) {
+            if (playingTapAction) applyInteractionExpression(actionName);
+        }
+
+        void cancelTapAction() {
+            if (!playingTapAction) return;
+            playingTapAction = false;
+            playingInteraction = false;
+            interactionBlend = 0f;
+            motionManager.stopAllMotions();
+            CubismModel model = getModel();
+            motionManager.updateMotion(model, 0f);
+            for (int i = 0; i < earlyTapParameters.length; i++) {
+                model.setParameterValue(i, earlyTapParameters[i]);
+            }
+            model.saveParameters();
+            expressionManager.stopAllMotions();
+            resetToNeutralExpression();
+            Log.d(TAG, "Tap action cancelled");
+        }
+
+        private void applyInteractionExpression(String actionName) {
             String exprName = pack.interactionExpressions.get(actionName);
             if ((exprName == null || exprName.isEmpty()) && pack.expressions.containsKey("exp_" + actionName)) {
                 exprName = "exp_" + actionName;
             }
-            if (started) {
-                playingInteraction = true;
-                if (exprName != null && !exprName.isEmpty()) {
-                    startExpressionByName(exprName);
-                } else {
-                    resetToNeutralExpression();
-                }
-                Log.i(TAG, "Play action: " + actionName + " (expr=" + exprName + ")");
+            if (exprName != null && !exprName.isEmpty()) {
+                startExpressionByName(exprName);
+            } else {
+                resetToNeutralExpression();
             }
+            Log.i(TAG, "Play action: " + actionName + " (expr=" + exprName + ")");
         }
 
         private void resetToNeutralExpression() {
@@ -1450,7 +1607,7 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         void releaseModel() {
             physics = null;
             physicsParamIndices = new int[0];
-            bakedParamSnapshot = new float[0];
+            physicsParamSnapshot = new float[0];
             motionCache.clear();
             expressionCache.clear();
             delete();

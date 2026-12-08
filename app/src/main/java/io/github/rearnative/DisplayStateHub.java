@@ -122,7 +122,7 @@ public final class DisplayStateHub {
     }
 
     public static void applyConfig(RearConfig next) {
-        if (next == null) return;
+        if (next == null || next.equals(config)) return;
         config = next;
         configVersion++;
         notifyListeners(getEffectiveMode());
@@ -271,8 +271,6 @@ public final class DisplayStateHub {
             new MusicWallpaper(false, "", "", "", "", "", false, 0L);
     private static volatile float trackBpm = 135f;
     private static volatile float phraseEnergy = 0.85f;
-    private static volatile long trackPosMs = 0L;
-    private static volatile long trackPosRealtimeMs = 0L;
 
     static void setActionPlaying(boolean playing) {
         actionPlaying = playing;
@@ -288,8 +286,6 @@ public final class DisplayStateHub {
             trackBpm = bpm;
         }
         phraseEnergy = Math.max(0.45f, Math.min(1.20f, energy));
-        trackPosMs = Math.max(0L, posMs);
-        trackPosRealtimeMs = posRealtimeMs;
         notifyListeners(getEffectiveMode());
     }
 
@@ -299,18 +295,6 @@ public final class DisplayStateHub {
 
     static float getPhraseEnergy() {
         return phraseEnergy;
-    }
-
-    static double getCurrentTrackPositionSec() {
-        long base = trackPosMs;
-        long ref = trackPosRealtimeMs;
-        if (ref > 0L && musicPlaying) {
-            long delta = SystemClock.elapsedRealtime() - ref;
-            if (delta > 0L && delta < 300_000L) {
-                base += delta;
-            }
-        }
-        return base / 1000.0;
     }
 
     static boolean isMusicLyricActive() {

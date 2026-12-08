@@ -63,7 +63,6 @@ public final class RearConfig {
     public static final String KEY_DISABLE_LONG_PRESS_WALLPAPER = "disableLongPressWallpaper";
     public static final String KEY_SMART_POWER = "smartPower";
     public static final String KEY_DIM_FREEZE = "dimFreeze";
-    public static final String KEY_BAKE_SAMPLE_FPS = "bakeSampleFps";
 
     public static final String BG_TYPE_COLOR = "color";
     public static final String BG_TYPE_GRADIENT = "gradient";
@@ -142,7 +141,6 @@ public final class RearConfig {
     public final boolean disableLongPressWallpaper;
     public final boolean smartPower;
     public final boolean dimFreeze;
-    public final int bakeSampleFps;
 
     private RearConfig(Builder b) {
         String id = b.activeCharacter == null ? "" : b.activeCharacter.trim();
@@ -204,7 +202,6 @@ public final class RearConfig {
         this.disableLongPressWallpaper = b.disableLongPressWallpaper;
         this.smartPower = b.smartPower;
         this.dimFreeze = b.dimFreeze;
-        this.bakeSampleFps = normalizeBakeFps(b.bakeSampleFps);
     }
 
     public Builder toBuilder() {
@@ -272,7 +269,6 @@ public final class RearConfig {
                 .disableLongPressWallpaper(b.getBoolean(KEY_DISABLE_LONG_PRESS_WALLPAPER, DEFAULTS.disableLongPressWallpaper))
                 .smartPower(b.getBoolean(KEY_SMART_POWER, DEFAULTS.smartPower))
                 .dimFreeze(b.getBoolean(KEY_DIM_FREEZE, DEFAULTS.dimFreeze))
-                .bakeSampleFps(b.getInt(KEY_BAKE_SAMPLE_FPS, DEFAULTS.bakeSampleFps))
                 .build();
     }
 
@@ -329,7 +325,6 @@ public final class RearConfig {
                 .disableLongPressWallpaper(prefs.getBoolean(KEY_DISABLE_LONG_PRESS_WALLPAPER, DEFAULTS.disableLongPressWallpaper))
                 .smartPower(prefs.getBoolean(KEY_SMART_POWER, DEFAULTS.smartPower))
                 .dimFreeze(prefs.getBoolean(KEY_DIM_FREEZE, DEFAULTS.dimFreeze))
-                .bakeSampleFps(prefs.getInt(KEY_BAKE_SAMPLE_FPS, DEFAULTS.bakeSampleFps))
                 .build();
     }
 
@@ -385,7 +380,6 @@ public final class RearConfig {
         b.putBoolean(KEY_DISABLE_LONG_PRESS_WALLPAPER, disableLongPressWallpaper);
         b.putBoolean(KEY_SMART_POWER, smartPower);
         b.putBoolean(KEY_DIM_FREEZE, dimFreeze);
-        b.putInt(KEY_BAKE_SAMPLE_FPS, bakeSampleFps);
         return b;
     }
 
@@ -441,7 +435,6 @@ public final class RearConfig {
                 .putBoolean(KEY_DISABLE_LONG_PRESS_WALLPAPER, disableLongPressWallpaper)
                 .putBoolean(KEY_SMART_POWER, smartPower)
                 .putBoolean(KEY_DIM_FREEZE, dimFreeze)
-                .putInt(KEY_BAKE_SAMPLE_FPS, bakeSampleFps)
                 .apply();
     }
 
@@ -471,12 +464,6 @@ public final class RearConfig {
         if (r <= 8) return 6;
         if (r <= 16) return 12;
         return 20;
-    }
-
-    private static int normalizeBakeFps(int fps) {
-        if (fps <= 10) return 10;
-        if (fps <= 20) return 15;
-        return 30;
     }
 
     @Override
@@ -533,7 +520,6 @@ public final class RearConfig {
                 && disableLongPressWallpaper == other.disableLongPressWallpaper
                 && smartPower == other.smartPower
                 && dimFreeze == other.dimFreeze
-                && bakeSampleFps == other.bakeSampleFps
                 && activeCharacter.equals(other.activeCharacter);
     }
 
@@ -589,7 +575,6 @@ public final class RearConfig {
         r = 31 * r + (disableLongPressWallpaper ? 1 : 0);
         r = 31 * r + (smartPower ? 1 : 0);
         r = 31 * r + (dimFreeze ? 1 : 0);
-        r = 31 * r + bakeSampleFps;
         return r;
     }
 
@@ -650,7 +635,6 @@ public final class RearConfig {
         private boolean disableLongPressWallpaper = true;
         private boolean smartPower = true;
         private boolean dimFreeze = false;
-        private int bakeSampleFps = 15;
 
         public Builder() {}
 
@@ -705,7 +689,6 @@ public final class RearConfig {
             this.disableLongPressWallpaper = c.disableLongPressWallpaper;
             this.smartPower = c.smartPower;
             this.dimFreeze = c.dimFreeze;
-            this.bakeSampleFps = c.bakeSampleFps;
         }
 
         public Builder activeCharacter(String v) { this.activeCharacter = v; return this; }
@@ -758,7 +741,6 @@ public final class RearConfig {
         public Builder disableLongPressWallpaper(boolean v) { this.disableLongPressWallpaper = v; return this; }
         public Builder smartPower(boolean v) { this.smartPower = v; return this; }
         public Builder dimFreeze(boolean v) { this.dimFreeze = v; return this; }
-        public Builder bakeSampleFps(int v) { this.bakeSampleFps = v; return this; }
 
         public RearConfig build() {
             return new RearConfig(this);

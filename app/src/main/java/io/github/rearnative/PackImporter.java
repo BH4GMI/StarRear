@@ -2,10 +2,13 @@ package io.github.rearnative;
 
 import android.content.Context;
 import android.net.Uri;
+import android.util.Log;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -16,23 +19,23 @@ import java.util.zip.ZipInputStream;
  * assets into the MIUI rear-screen host via su.
  */
 final class PackImporter {
+    private static final String TAG = "RearNativeImport";
     static final class Result {
         final int extractedFiles;
-        final boolean syncedToHost;
+        final String syncError;
         final String error;
 
-        Result(int extractedFiles, boolean syncedToHost, String error) {
+        Result(int extractedFiles, String syncError, String error) {
             this.extractedFiles = extractedFiles;
-            this.syncedToHost = syncedToHost;
+            this.syncError = syncError;
             this.error = error;
         }
     }
 
     private PackImporter() {}
 
-    static Result importZip(Context context, Uri uri) {
+    static synchronized Result importZip(Context context, Uri uri) {
         int extracted = 0;
-        boolean syncedToHost = false;
         try {
             File rootDir = CharacterPack.getRootDir(context);
             File charsDir = CharacterPack.getCharactersDir(context);
@@ -126,26 +129,69 @@ final class PackImporter {
                     zin.closeEntry();
                 }
             }
-            if (extracted > 0) {
-                syncedToHost = syncRootToHost(rootDir);
-            }
-            return new Result(extracted, syncedToHost, null);
-        } catch (Throwable t) {
-            return new Result(extracted, syncedToHost, t.getMessage());
+            String syncError = extracted > 0 ? syncToHost(context) : null;
+            return new Result(extracted, syncError, null);
+        } catch (Exception e) {
+            Log.e(TAG, "Cannot extract resource pack", e);
+            return new Result(extracted, null, e.toString());
         }
     }
 
-    private static boolean syncRootToHost(File rootDir) {
+    static synchronized String syncToHost(Context context) {
+        String src = CharacterPack.getRootDir(context).getAbsolutePath();
+        // Use the host's app UID and SELinux categories, including for newly copied files.
+        String command = "set -e\n"
+                + "src='" + src.replace("'", "'\\''") + "'\n"
+                + "host='/data/user/0/" + RearConfigProvider.HOST + "'\n"
+                + "dst=\"$host/files/rear-native\"\n"
+                + "owner=$(stat -c %u:%g \"$host\")\n"
+                + "context=$(ls -Zd \"$host\")\n"
+                + "context=${context%% *}\n"
+                + "mkdir -p \"$dst\"\n"
+                + "chown \"$owner\" \"$dst\"\n"
+                + "chcon \"$context\" \"$dst\"\n"
+                + "chmod u+rwx \"$dst\"\n"
+                + "for section in characters voices backgrounds; do\n"
+                + "    [ -d \"$src/$section\" ] || continue\n"
+                + "    mkdir -p \"$dst/$section\"\n"
+                + "    cp -rf \"$src/$section/.\" \"$dst/$section/\"\n"
+                + "    chown -R \"$owner\" \"$dst/$section\"\n"
+                + "    chcon -R \"$context\" \"$dst/$section\"\n"
+                + "    chmod -R u+rwX \"$dst/$section\"\n"
+                + "done\n"
+                + "for manifest in \"$src\"/characters/*/character.json; do\n"
+                + "    [ -f \"$manifest\" ] || continue\n"
+                + "    relative=${manifest#\"$src\"/}\n"
+                + "    if ! cmp -s \"$manifest\" \"$dst/$relative\"; then\n"
+                + "        echo \"Manifest verification failed: $relative\" >&2\n"
+                + "        exit 1\n"
+                + "    fi\n"
+                + "done\n";
         try {
-            String srcPath = rootDir.getAbsolutePath();
-            String dstPath = "/data/user/0/" + RearConfigProvider.HOST + "/files/rear-native";
-            Process p = Runtime.getRuntime().exec(new String[]{
-                    "su", "-c",
-                    "mkdir -p \"" + dstPath + "\" && cp -rf \"" + srcPath + "/.\" \"" + dstPath + "/\" && chmod -R a+rX \"" + dstPath + "\""
-            });
-            return p.waitFor() == 0;
-        } catch (Throwable ignored) {
-            return false;
+            Process process = new ProcessBuilder("su", "-M", "-c", command)
+                    .redirectErrorStream(true).start();
+            StringBuilder output = new StringBuilder();
+            try (InputStreamReader reader = new InputStreamReader(
+                    process.getInputStream(), StandardCharsets.UTF_8)) {
+                char[] buffer = new char[1024];
+                int count;
+                while ((count = reader.read(buffer)) != -1) {
+                    if (output.length() < 4096) {
+                        output.append(buffer, 0, Math.min(count, 4096 - output.length()));
+                    }
+                }
+            }
+            int exitCode = process.waitFor();
+            if (exitCode == 0) return null;
+            Log.e(TAG, "Host asset sync failed (" + exitCode + "): " + output);
+            return "同步命令退出码 " + exitCode;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            Log.e(TAG, "Host asset sync interrupted", e);
+            return "同步已中断";
+        } catch (Exception e) {
+            Log.e(TAG, "Cannot sync assets to host", e);
+            return "无法执行 Root 同步";
         }
     }
 }

@@ -10,8 +10,7 @@ import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
+import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.SurfaceTexture;
 import android.graphics.Color;
@@ -42,22 +41,18 @@ import android.view.WindowInsets;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
+import android.widget.HorizontalScrollView;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
@@ -99,7 +94,6 @@ public final class SettingsActivity extends Activity {
     private static final int PAGE_FRAMING = 2;
     private static final int PAGE_INTERACTION = 3;
     private static final int PAGE_POWER = 4;
-    private static final int PAGE_BAKE = 5;
     private static final int PAGE_BACKGROUND = 6;
     private static final int PAGE_BADGE = 7;
     private static final int PAGE_COLOR_EDITOR = 8;
@@ -123,6 +117,9 @@ public final class SettingsActivity extends Activity {
     private final VoicePlayer previewVoicePlayer = new VoicePlayer();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private int currentPage = PAGE_HOME;
+    private int homeScrollY;
+    private int characterListScrollY;
+    private boolean restoringHomeScroll;
     private int colorReturnPage = PAGE_HOME;
     private int colorTarget = COLOR_TARGET_BG_START;
     private int colorOriginalBeforeEdit = 0xFF000000;
@@ -134,7 +131,6 @@ public final class SettingsActivity extends Activity {
     private boolean showingCostumes = false;
     private boolean updatingUi = false;
     private String lastCharactersJson = null;
-    private Boolean lastBakeBusy = null;
 
     // Top bar
     private LinearLayout rootLayout;
@@ -152,7 +148,7 @@ public final class SettingsActivity extends Activity {
     private LinearLayout pageFraming;
     private LinearLayout pageInteraction;
     private LinearLayout pagePower;
-    private LinearLayout pageBake;
+    private LinearLayout pagesHost;
     private LinearLayout pageBackground;
     private LinearLayout pageWave;
     private LinearLayout pageBadge;
@@ -173,7 +169,6 @@ public final class SettingsActivity extends Activity {
     private TextView sumVoice;
     private TextView sumInteraction;
     private TextView sumPower;
-    private TextView sumBake;
     private boolean showAdvancedOptions = false;
     private final List<View> advancedHomeViews = new ArrayList<>();
     private HyperToggle toggleShowAdvanced;
@@ -203,6 +198,7 @@ public final class SettingsActivity extends Activity {
     private TextView duoRole1Summary;
     private TextView duoRole2Summary;
     private TextView charSlotBanner;
+    private HorizontalScrollView bandFilterScroll;
     private LinearLayout bandFilterRow;
     private TextView framingSlotBanner;
     private HyperToggle toggleVoiceEnabled;
@@ -292,37 +288,19 @@ public final class SettingsActivity extends Activity {
     private HyperToggle toggleSmartPower;
     private HyperToggle toggleDimFreeze;
     private LinearLayout rowIdleFps;
-    private LinearLayout rowAodFps;
     private TextView valActiveFps;
     private TextView valIdleFps;
     private TextView valAodFps;
-    private TextView valAodBright;
     private SeekBar seekActiveFps;
     private SeekBar seekIdleFps;
     private SeekBar seekAodFps;
-    private SeekBar seekAodBright;
-
-    // Bake controls & manager
-    private TextView bakeFps10Btn;
-    private TextView bakeFps15Btn;
-    private TextView bakeFps30Btn;
-    private TextView bakeCurrentBtn;
-    private TextView bakeAllBtn;
-    private TextView bakeCancelBtn;
-    private LinearLayout bakeProgressBox;
-    private ProgressBar bakeProgressBar;
-    private TextView bakeProgressPercent;
-    private TextView bakeProgressDetail;
-    private TextView bakeManagerHeader;
-    private TextView bakeClearAllBtn;
-    private LinearLayout bakeListContainer;
 
     private final Runnable pollRunnable = new Runnable() {
         @Override
         public void run() {
             if (isFinishing() || isDestroyed()) return;
             refreshLiveFromPrefs();
-            long delay = (currentPage == PAGE_BAKE && isBakeRunning()) ? 350L : 1500L;
+            long delay = 1500L;
             handler.postDelayed(this, delay);
         }
     };
@@ -330,6 +308,9 @@ public final class SettingsActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (savedInstanceState != null) {
+            homeScrollY = savedInstanceState.getInt("homeScrollY");
+        }
         dp = getResources().getDisplayMetrics().density;
         prefs = RearConfigProvider.prefs(this);
         appliedConfig = RearConfig.fromPrefs(prefs);
@@ -337,6 +318,13 @@ public final class SettingsActivity extends Activity {
         getWindow().setStatusBarColor(BG_PAGE);
         getWindow().setNavigationBarColor(BG_PAGE);
         openEditor();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putInt("homeScrollY", currentPage == PAGE_HOME && !restoringHomeScroll
+                ? mainScroll.getScrollY() : homeScrollY);
     }
 
     private void openEditor() {
@@ -425,9 +413,21 @@ public final class SettingsActivity extends Activity {
             switchToPage(colorReturnPage, true);
         } else if (currentPage == PAGE_CHARACTER && showingCostumes) {
             showingCostumes = false;
+            selectedMemberKey = null;
             topTitle.setText("角色与服装");
             rebuildCharacterPickerList();
-            mainScroll.scrollTo(0, 0);
+            final int restoreY = characterListScrollY;
+            mainScroll.getViewTreeObserver().addOnPreDrawListener(
+                    new android.view.ViewTreeObserver.OnPreDrawListener() {
+                        @Override
+                        public boolean onPreDraw() {
+                            mainScroll.getViewTreeObserver().removeOnPreDrawListener(this);
+                            if (currentPage == PAGE_CHARACTER && !showingCostumes) {
+                                mainScroll.scrollTo(0, restoreY);
+                            }
+                            return true;
+                        }
+                    });
         } else if (currentPage != PAGE_HOME) {
             switchToPage(PAGE_HOME, true);
         } else {
@@ -460,6 +460,7 @@ public final class SettingsActivity extends Activity {
 
         backBtn = new TextView(this);
         backBtn.setText("‹");
+        backBtn.setContentDescription("返回");
         backBtn.setTextColor(COLOR_TEXT);
         backBtn.setTextSize(28f);
         backBtn.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
@@ -468,18 +469,7 @@ public final class SettingsActivity extends Activity {
             @Override
             public void onClick(View v) {
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                if (currentPage == PAGE_COLOR_EDITOR) {
-                    switchToPage(colorReturnPage, true);
-                } else if (currentPage == PAGE_CHARACTER && showingCostumes) {
-                    showingCostumes = false;
-                    selectedMemberKey = null;
-                    topTitle.setText("角色与服装");
-                    rebuildCharacterPickerList();
-                } else if (currentPage != PAGE_HOME) {
-                    switchToPage(PAGE_HOME, true);
-                } else {
-                    finish();
-                }
+                onBackPressed();
             }
         });
         topBar.addView(backBtn, new LinearLayout.LayoutParams(dp(64), LinearLayout.LayoutParams.MATCH_PARENT));
@@ -502,8 +492,8 @@ public final class SettingsActivity extends Activity {
 
         rootLayout.addView(topBar);
 
-        // Fixed live rear-screen preview slot (shared across Home, Character & Framing pages)
-        previewSlot = new LinearLayout(this);
+        // The pinned preview masks the list except outside its lower rounded border.
+        previewSlot = new PreviewFrame(this);
         previewSlot.setOrientation(LinearLayout.VERTICAL);
         previewSlot.setPadding(dp(16), dp(4), dp(16), dp(8));
         previewCard = new RealRearPreviewCard(this, new RealRearPreviewCard.FramingGestureListener() {
@@ -522,7 +512,13 @@ public final class SettingsActivity extends Activity {
                             .offsetYDelta(oy)
                             .build();
                 }
-                syncUiFromConfig();
+                updatingUi = true;
+                try {
+                    applyChangedConfig();
+                    syncFramingControls();
+                } finally {
+                    updatingUi = false;
+                }
             }
 
             @Override
@@ -533,15 +529,21 @@ public final class SettingsActivity extends Activity {
         });
         previewSlot.addView(previewCard, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        rootLayout.addView(previewSlot);
-
         mainScroll = new ScrollView(this);
         mainScroll.setFillViewport(true);
-        LinearLayout pagesHost = new LinearLayout(this);
+        mainScroll.setClipToPadding(false);
+        previewSlot.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop,
+                oldRight, oldBottom) -> updatePreviewScrollInset());
+        pagesHost = new LinearLayout(this);
         pagesHost.setOrientation(LinearLayout.VERTICAL);
         pagesHost.setPadding(dp(16), dp(4), dp(16), dp(28));
         mainScroll.addView(pagesHost);
-        rootLayout.addView(mainScroll, new LinearLayout.LayoutParams(
+        FrameLayout content = new FrameLayout(this);
+        content.addView(mainScroll, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        content.addView(previewSlot, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+        rootLayout.addView(content, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
         pageHome = buildHomePage();
@@ -555,8 +557,6 @@ public final class SettingsActivity extends Activity {
         pageVoice = buildVoicePage();
         pageInteraction = buildInteractionPage();
         pagePower = buildPowerPage();
-        pageBake = buildBakePage();
-        pageSettings = buildSettingsPage();
 
         pagesHost.addView(pageHome);
         pagesHost.addView(pageCharacter);
@@ -569,8 +569,6 @@ public final class SettingsActivity extends Activity {
         pagesHost.addView(pageVoice);
         pagesHost.addView(pageInteraction);
         pagesHost.addView(pagePower);
-        pagesHost.addView(pageBake);
-        pagesHost.addView(pageSettings);
 
         setContentView(rootLayout);
     }
@@ -830,9 +828,10 @@ public final class SettingsActivity extends Activity {
         addDivider(envCard);
         envPackCountText = new TextView(this);
         addNavRow(envCard, "本地角色包", "可在角色页导入 .zip 扩展角色", envPackCountText, v -> switchToPage(PAGE_CHARACTER));
+        addDivider(envCard);
+        addNavRow(envCard, "同步本地资源到背屏", "重新发送已导入的角色、语音和背景", new TextView(this),
+                v -> syncLocalAssetsAsync());
         page.addView(envCard, cardLp());
-
-        refreshEnvDiagnostics();
 
         TextView resetBtn = new TextView(this);
         resetBtn.setText("恢复默认设置");
@@ -847,7 +846,7 @@ public final class SettingsActivity extends Activity {
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                 new AlertDialog.Builder(SettingsActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                         .setTitle("恢复默认设置")
-                        .setMessage("将角色构图、颜色、互动与帧率恢复为默认推荐配置？")
+                        .setMessage("将角色选择、构图、背景、语音、互动和帧率恢复为默认设置？已导入的资源会保留。")
                         .setPositiveButton("恢复", new DialogInterface.OnClickListener() {
                             @Override
                             public void onClick(DialogInterface dialog, int which) {
@@ -961,9 +960,14 @@ public final class SettingsActivity extends Activity {
         });
         page.addView(charSlotBanner, cardLp());
 
+        bandFilterScroll = new HorizontalScrollView(this);
+        bandFilterScroll.setContentDescription("按乐队筛选");
         bandFilterRow = new LinearLayout(this);
         bandFilterRow.setOrientation(LinearLayout.HORIZONTAL);
-        page.addView(bandFilterRow, cardLp());
+        bandFilterRow.setPadding(0, 0, 0, dp(4));
+        bandFilterScroll.addView(bandFilterRow, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        page.addView(bandFilterScroll, cardLp());
 
         characterListContainer = createCard();
         page.addView(characterListContainer, cardLp());
@@ -978,15 +982,6 @@ public final class SettingsActivity extends Activity {
         });
         page.addView(importZipBtn, cardLp());
 
-        TextView bakeMgrBtn = makeActionBtn("物理烘焙设置与批量管理", BG_CARD);
-        bakeMgrBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                switchToPage(PAGE_BAKE);
-            }
-        });
-        page.addView(bakeMgrBtn, cardLp());
         return page;
     }
 
@@ -1351,7 +1346,7 @@ public final class SettingsActivity extends Activity {
         // Music wallpaper & lyric data source onboarding card
         LinearLayout sourceCard = createCard();
         musicSourceStatus = new TextView(this);
-        addNavRow(sourceCard, "音乐壁纸与歌词数据源", "授权通知使用权后，仅在音乐播放且有歌词时触发壁纸与律动", musicSourceStatus, new View.OnClickListener() {
+        addNavRow(sourceCard, "音乐壁纸与歌词数据源", "播放中有同步歌词时显示音乐壁纸，音波律动可单独开关", musicSourceStatus, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 try {
@@ -1365,7 +1360,7 @@ public final class SettingsActivity extends Activity {
         page.addView(makeHint("使用方式：点击上方授权“通知使用权”，并在网易云音乐 / QQ音乐 / 酷狗等 App 设置中开启「状态栏歌词」。播放音乐时将自动切换为模糊封面音乐壁纸 + 两行交错背景歌词，并自动忽略哔哩哔哩等视频声音。"));
 
         LinearLayout waveCard = createCard();
-        toggleWave = addSwitchRow(waveCard, "音波律动", "播放音乐时渲染柔和流光频谱，并带动角色随节拍摇摆（AOD 自动隐藏）",
+        toggleWave = addSwitchRow(waveCard, "音波律动", "播放音乐时显示频谱与节拍摇摆，AOD 下采用低帧率律动",
                 new HyperToggle.OnCheckedChangeListener() {
                     @Override
                     public void onCheckedChanged(boolean checked) {
@@ -1749,7 +1744,7 @@ public final class SettingsActivity extends Activity {
                     }
                 });
         addDivider(card1);
-        toggleDimFreeze = addSwitchRow(card1, "AOD 暗屏冻结", "暗屏态每分钟仅刷新 1 帧，极限省电（同步更新时钟）",
+        toggleDimFreeze = addSwitchRow(card1, "AOD 暗屏冻结", "背景渐暗完成后，静止时每分钟刷新一次；音乐歌词或动作播放时继续刷新",
                 new HyperToggle.OnCheckedChangeListener() {
                     @Override
                     public void onCheckedChanged(boolean checked) {
@@ -1769,11 +1764,8 @@ public final class SettingsActivity extends Activity {
         rowIdleFps = (LinearLayout) seekIdleFps.getParent();
         addDivider(card2);
         valAodFps = new TextView(this);
-        seekAodFps = addSliderRow(card2, "AOD 暗屏帧率", valAodFps, 10, false); // 5..15
-        rowAodFps = (LinearLayout) seekAodFps.getParent();
-        addDivider(card2);
-        valAodBright = new TextView(this);
-        seekAodBright = addSliderRow(card2, "AOD 角色亮度", valAodBright, 65, false); // 35..100
+        seekAodFps = addSliderRow(card2, "AOD 基础帧率", valAodFps, 10, false); // 5..15
+
         page.addView(card2, cardLp());
 
         page.addView(makeHint("高级选项"));
@@ -1804,7 +1796,7 @@ public final class SettingsActivity extends Activity {
             @Override public void onStopTrackingTouch(SeekBar sb) {}
         });
         addDivider(advCard);
-        toggleDebugLog = addSwitchRow(advCard, "日志收集", "开启后输出渲染心跳与调试日志（默认关闭，省电静音）",
+        toggleDebugLog = addSwitchRow(advCard, "日志收集", "开启后输出渲染心跳和帧耗时，默认关闭",
                 new HyperToggle.OnCheckedChangeListener() {
                     @Override
                     public void onCheckedChanged(boolean checked) {
@@ -1815,183 +1807,8 @@ public final class SettingsActivity extends Activity {
                 });
         page.addView(advCard, cardLp());
 
-        page.addView(makeHint("息屏态（Display OFF）会自动挂起 GL 渲染线程，CPU 占用降至 0%。"));
+        page.addView(makeHint("背屏完全关闭时暂停背屏渲染，预览开启时仍可继续显示。"));
         return page;
-    }
-
-    private LinearLayout buildBakePage() {
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-
-        page.addView(makeHint("将模型实时头发/衣物物理运算提前采样烘焙进动作文件，运行与换装时零物理计算开销。"));
-
-        // Card 1: Baker controls & progress
-        LinearLayout cardCtrl = createCard();
-        cardCtrl.setPadding(dp(18), dp(16), dp(18), dp(18));
-
-        TextView fpsLabel = new TextView(this);
-        fpsLabel.setText("烘焙采样精度");
-        fpsLabel.setTextColor(COLOR_TEXT);
-        fpsLabel.setTextSize(15f);
-        fpsLabel.setPadding(0, 0, 0, dp(10));
-        cardCtrl.addView(fpsLabel);
-
-        LinearLayout segRow = new LinearLayout(this);
-        segRow.setOrientation(LinearLayout.HORIZONTAL);
-        bakeFps10Btn = makeSegBtn("10 fps 省空间", 10);
-        bakeFps15Btn = makeSegBtn("15 fps 均衡", 15);
-        bakeFps30Btn = makeSegBtn("30 fps 精细", 30);
-        LinearLayout.LayoutParams segLp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        segLp1.rightMargin = dp(8);
-        LinearLayout.LayoutParams segLp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        segLp2.rightMargin = dp(8);
-        LinearLayout.LayoutParams segLp3 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        segRow.addView(bakeFps10Btn, segLp1);
-        segRow.addView(bakeFps15Btn, segLp2);
-        segRow.addView(bakeFps30Btn, segLp3);
-        cardCtrl.addView(segRow);
-
-        LinearLayout btnRow = new LinearLayout(this);
-        btnRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        brLp.topMargin = dp(14);
-        btnRow.setLayoutParams(brLp);
-
-        bakeCurrentBtn = makeActionBtn("烘焙当前服装", COLOR_ACCENT);
-        bakeCurrentBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                sendBakeCommand(PhysicsBaker.CMD_BAKE_ONE, draftConfig.activeCharacter);
-            }
-        });
-
-        bakeAllBtn = makeActionBtn("烘焙全部服装", BG_CARD_ALT);
-        bakeAllBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                sendBakeCommand(PhysicsBaker.CMD_BAKE_ALL, null);
-            }
-        });
-
-        bakeCancelBtn = makeActionBtn("取消烘焙", COLOR_DANGER);
-        bakeCancelBtn.setVisibility(View.GONE);
-        bakeCancelBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                sendBakeCommand(PhysicsBaker.CMD_CANCEL, null);
-            }
-        });
-
-        LinearLayout.LayoutParams blp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        blp1.rightMargin = dp(8);
-        btnRow.addView(bakeCurrentBtn, blp1);
-        btnRow.addView(bakeAllBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        btnRow.addView(bakeCancelBtn, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        cardCtrl.addView(btnRow);
-
-        // Progress box
-        bakeProgressBox = new LinearLayout(this);
-        bakeProgressBox.setOrientation(LinearLayout.VERTICAL);
-        bakeProgressBox.setPadding(0, dp(14), 0, 0);
-        bakeProgressBox.setVisibility(View.GONE);
-
-        LinearLayout progHead = new LinearLayout(this);
-        progHead.setOrientation(LinearLayout.HORIZONTAL);
-        bakeProgressDetail = new TextView(this);
-        bakeProgressDetail.setTextColor(COLOR_SUB);
-        bakeProgressDetail.setTextSize(12f);
-        bakeProgressDetail.setSingleLine(true);
-        bakeProgressDetail.setEllipsize(TextUtils.TruncateAt.END);
-        progHead.addView(bakeProgressDetail, new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        bakeProgressPercent = new TextView(this);
-        bakeProgressPercent.setTextColor(COLOR_ACCENT);
-        bakeProgressPercent.setTextSize(12f);
-        bakeProgressPercent.setTypeface(Typeface.DEFAULT_BOLD);
-        bakeProgressPercent.setPadding(dp(8), 0, 0, 0);
-        progHead.addView(bakeProgressPercent);
-        bakeProgressBox.addView(progHead);
-
-        bakeProgressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        bakeProgressBar.setMax(100);
-        bakeProgressBar.setProgressTintList(ColorStateList.valueOf(COLOR_ACCENT));
-        bakeProgressBar.setProgressBackgroundTintList(ColorStateList.valueOf(BG_CARD_ALT));
-        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(6));
-        pbLp.topMargin = dp(6);
-        bakeProgressBox.addView(bakeProgressBar, pbLp);
-        cardCtrl.addView(bakeProgressBox);
-
-        page.addView(cardCtrl, cardLp());
-
-        // Card 2: Saved bakes manager
-        LinearLayout cardMgr = createCard();
-        LinearLayout mgrHead = new LinearLayout(this);
-        mgrHead.setOrientation(LinearLayout.HORIZONTAL);
-        mgrHead.setGravity(Gravity.CENTER_VERTICAL);
-        mgrHead.setPadding(dp(18), dp(14), dp(16), dp(10));
-
-        bakeManagerHeader = new TextView(this);
-        bakeManagerHeader.setTextColor(COLOR_TEXT);
-        bakeManagerHeader.setTextSize(14f);
-        bakeManagerHeader.setTypeface(Typeface.DEFAULT_BOLD);
-        mgrHead.addView(bakeManagerHeader, new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        bakeClearAllBtn = new TextView(this);
-        bakeClearAllBtn.setText("清空全部");
-        bakeClearAllBtn.setTextColor(COLOR_DANGER);
-        bakeClearAllBtn.setTextSize(12f);
-        bakeClearAllBtn.setBackground(pillDrawable(BG_CARD_ALT, dp(12)));
-        bakeClearAllBtn.setPadding(dp(12), dp(5), dp(12), dp(5));
-        bakeClearAllBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                new AlertDialog.Builder(SettingsActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                        .setTitle("清空全部烘焙缓存")
-                        .setMessage("删除所有已保存的离线物理烘焙文件并回退到包内默认动作？")
-                        .setPositiveButton("清空", new DialogInterface.OnClickListener() {
-                            @Override
-                            public void onClick(DialogInterface dialog, int which) {
-                                sendBakeCommand(PhysicsBaker.CMD_DELETE_ALL, null);
-                            }
-                        })
-                        .setNegativeButton("取消", null)
-                        .show();
-            }
-        });
-        mgrHead.addView(bakeClearAllBtn);
-        cardMgr.addView(mgrHead);
-        addDivider(cardMgr);
-
-        bakeListContainer = new LinearLayout(this);
-        bakeListContainer.setOrientation(LinearLayout.VERTICAL);
-        cardMgr.addView(bakeListContainer);
-        page.addView(cardMgr, cardLp());
-
-        return page;
-    }
-
-    private TextView makeSegBtn(String label, final int fpsVal) {
-        TextView tv = new TextView(this);
-        tv.setText(label);
-        tv.setTextColor(COLOR_TEXT);
-        tv.setTextSize(12f);
-        tv.setGravity(Gravity.CENTER);
-        tv.setPadding(dp(8), dp(8), dp(8), dp(8));
-        tv.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                draftConfig = draftConfig.toBuilder().bakeSampleFps(fpsVal).build();
-                syncUiFromConfig();
-            }
-        });
-        return tv;
     }
 
     private TextView makeActionBtn(String label, int color) {
@@ -2006,17 +1823,44 @@ public final class SettingsActivity extends Activity {
         return tv;
     }
 
+    private void updatePreviewScrollInset() {
+        int inset = previewSlot.getVisibility() == View.VISIBLE ? previewSlot.getHeight() : 0;
+        if (mainScroll.getPaddingTop() != inset) {
+            mainScroll.setPadding(0, inset, 0, 0);
+        }
+    }
+
     private void switchToPage(int page) {
         switchToPage(page, true);
     }
 
     private void switchToPage(int page, boolean animate) {
         boolean goingBack = (page == PAGE_HOME && currentPage != PAGE_HOME);
+        if (currentPage == PAGE_HOME && page != PAGE_HOME && !restoringHomeScroll) {
+            homeScrollY = mainScroll.getScrollY();
+        }
+        if (page != currentPage) {
+            // These lists are rebuilt on entry. Do not keep the hidden row trees.
+            switch (currentPage) {
+                case PAGE_CHARACTER:
+                    characterListContainer.removeAllViews();
+                    break;
+                case PAGE_BACKGROUND:
+                    bgStoryListContainer.removeAllViews();
+                    break;
+                case PAGE_VOICE:
+                    voiceListContainer.removeAllViews();
+                    break;
+                default:
+                    break;
+            }
+        }
         currentPage = page;
         boolean showPreview = (page == PAGE_HOME || page == PAGE_CHARACTER || page == PAGE_DUO
                 || page == PAGE_FRAMING || page == PAGE_BACKGROUND || page == PAGE_BADGE
                 || page == PAGE_COLOR_EDITOR || page == PAGE_WAVE);
         previewSlot.setVisibility(showPreview ? View.VISIBLE : View.GONE);
+        updatePreviewScrollInset();
         previewCard.setFramingMode(page == PAGE_FRAMING);
         backBtn.setVisibility(page == PAGE_HOME ? View.INVISIBLE : View.VISIBLE);
         settingsButton.setVisibility(page == PAGE_HOME ? View.VISIBLE : View.INVISIBLE);
@@ -2032,8 +1876,7 @@ public final class SettingsActivity extends Activity {
         pageVoice.setVisibility(page == PAGE_VOICE ? View.VISIBLE : View.GONE);
         pageInteraction.setVisibility(page == PAGE_INTERACTION ? View.VISIBLE : View.GONE);
         pagePower.setVisibility(page == PAGE_POWER ? View.VISIBLE : View.GONE);
-        pageBake.setVisibility(page == PAGE_BAKE ? View.VISIBLE : View.GONE);
-        pageSettings.setVisibility(page == PAGE_SETTINGS ? View.VISIBLE : View.GONE);
+        if (pageSettings != null) pageSettings.setVisibility(page == PAGE_SETTINGS ? View.VISIBLE : View.GONE);
 
         View activePage = pageHome;
         switch (page) {
@@ -2081,15 +1924,12 @@ public final class SettingsActivity extends Activity {
                 topTitle.setText("帧率与省电");
                 activePage = pagePower;
                 break;
-            case PAGE_BAKE:
-                topTitle.setText("物理烘焙与管理");
-                activePage = pageBake;
-                lastBakeBusy = null;
-                rebuildBakeManagerList();
-                refreshBakeProgressUi();
-                break;
             case PAGE_SETTINGS:
                 topTitle.setText("设置");
+                if (pageSettings == null) {
+                    pageSettings = buildSettingsPage();
+                    pagesHost.addView(pageSettings);
+                }
                 activePage = pageSettings;
                 refreshEnvDiagnostics();
                 break;
@@ -2099,7 +1939,11 @@ public final class SettingsActivity extends Activity {
                 activePage = pageHome;
                 break;
         }
-        mainScroll.scrollTo(0, 0);
+        if (page == PAGE_HOME) {
+            restoreHomeScrollAfterLayout();
+        } else {
+            mainScroll.scrollTo(0, 0);
+        }
         if (animate) {
             activePage.animate().cancel();
             activePage.setAlpha(0f);
@@ -2111,6 +1955,22 @@ public final class SettingsActivity extends Activity {
                     .setInterpolator(new DecelerateInterpolator())
                     .start();
         }
+    }
+
+    private void restoreHomeScrollAfterLayout() {
+        if (restoringHomeScroll) return;
+        restoringHomeScroll = true;
+        // The previous page may be shorter than Home. Wait for Home's measured scroll range.
+        mainScroll.getViewTreeObserver().addOnPreDrawListener(
+                new android.view.ViewTreeObserver.OnPreDrawListener() {
+                    @Override
+                    public boolean onPreDraw() {
+                        mainScroll.getViewTreeObserver().removeOnPreDrawListener(this);
+                        restoringHomeScroll = false;
+                        if (currentPage == PAGE_HOME) mainScroll.scrollTo(0, homeScrollY);
+                        return true;
+                    }
+                });
     }
 
     private void loadCharactersFromPrefs() {
@@ -2127,7 +1987,7 @@ public final class SettingsActivity extends Activity {
                     CharacterPack.DEFAULT_CHARACTER_ID,
                     "千早爱音 · 演出服 01",
                     "cubism4",
-                    true, false, 0, 0, 0L, 0L));
+                    true));
         }
         storyBackgrounds.clear();
         storyBackgrounds.addAll(CharacterPack.listStoryBackgrounds(this));
@@ -2143,8 +2003,6 @@ public final class SettingsActivity extends Activity {
 
             sumCharacter.setText(activeName);
             sumDuo.setText(draftConfig.duoEnabled ? ("已开启 · " + secondName) : "已关闭");
-            sumFraming.setText(String.format(Locale.US, "%.2fx · X%+.2f Y%+.2f",
-                    draftConfig.scaleMultiplier, draftConfig.offsetXDelta, draftConfig.offsetYDelta));
             sumBackground.setText(formatBgSummary(draftConfig));
             sumWave.setText(draftConfig.waveEnabled ? ("已开启 · " + formatHex(draftConfig.waveColor)) : "已关闭");
             sumBadge.setText(formatBadgeSummary(draftConfig));
@@ -2269,16 +2127,7 @@ public final class SettingsActivity extends Activity {
             valBadgeTimeX.setText(Math.round(draftConfig.badgeTimeX * 100f) + "%");
             valBadgeTimeY.setText(Math.round(draftConfig.badgeTimeY * 100f) + "%");
 
-            // Framing sliders (respects Role 1 / Role 2 editSlot)
-            float curScale = (editSlot == 1 && draftConfig.duoEnabled) ? draftConfig.secondScale : draftConfig.scaleMultiplier;
-            float curOx = (editSlot == 1 && draftConfig.duoEnabled) ? draftConfig.secondOffsetX : draftConfig.offsetXDelta;
-            float curOy = (editSlot == 1 && draftConfig.duoEnabled) ? draftConfig.secondOffsetY : draftConfig.offsetYDelta;
-            seekScale.setProgress(Math.round((curScale - RearConfig.MIN_SCALE) * 100f));
-            seekOffsetX.setProgress(Math.round((curOx - RearConfig.MIN_OFFSET_X) * 100f));
-            seekOffsetY.setProgress(Math.round((curOy - RearConfig.MIN_OFFSET_Y) * 100f));
-            valScale.setText(String.format(Locale.US, "%.2fx", curScale));
-            valOffsetX.setText(String.format(Locale.US, "%+.2f", curOx));
-            valOffsetY.setText(String.format(Locale.US, "%+.2f", curOy));
+            syncFramingControls();
 
             // Interaction & easter eggs controls
             toggleTouchAction.setChecked(draftConfig.touchActionEnabled);
@@ -2296,36 +2145,42 @@ public final class SettingsActivity extends Activity {
             seekActiveFps.setProgress(draftConfig.activeFps - 15);
             seekIdleFps.setProgress(draftConfig.idleFps - 5);
             seekAodFps.setProgress(draftConfig.aodFps - 5);
-            seekAodBright.setProgress(Math.round(draftConfig.aodBrightness * 100f) - 35);
             seekBgBright.setProgress(Math.round(draftConfig.bgBrightness * 100f) - 30);
             seekAodBgBright.setProgress(Math.round(draftConfig.aodBgBrightness * 100f) - 5);
             seekAodLyricBright.setProgress(Math.round(draftConfig.aodLyricBrightness * 100f) - 20);
             toggleDebugLog.setChecked(draftConfig.debugLogEnabled);
             valActiveFps.setText(draftConfig.activeFps + " fps");
             valIdleFps.setText(draftConfig.idleFps + " fps");
-            valAodFps.setText(draftConfig.dimFreeze ? "已冻结" : (draftConfig.aodFps + " fps"));
-            valAodBright.setText(Math.round(draftConfig.aodBrightness * 100f) + "%");
+            valAodFps.setText(draftConfig.aodFps + " fps");
             valBgBright.setText(Math.round(draftConfig.bgBrightness * 100f) + "%");
             valAodBgBright.setText(Math.round(draftConfig.aodBgBrightness * 100f) + "%");
             valAodLyricBright.setText(Math.round(draftConfig.aodLyricBrightness * 100f) + "%");
 
-            // Bake sampling selector
-            bakeFps10Btn.setBackground(pillDrawable(draftConfig.bakeSampleFps == 10 ? COLOR_ACCENT : BG_CARD_ALT, dp(12)));
-            bakeFps15Btn.setBackground(pillDrawable(draftConfig.bakeSampleFps == 15 ? COLOR_ACCENT : BG_CARD_ALT, dp(12)));
-            bakeFps30Btn.setBackground(pillDrawable(draftConfig.bakeSampleFps == 30 ? COLOR_ACCENT : BG_CARD_ALT, dp(12)));
 
             // Dependent controls enable/dim state
             setSliderRowEnabled(rowIdleInterval, seekIdleInterval, draftConfig.idleActionEnabled);
             setSliderRowEnabled(rowIdleFps, seekIdleFps, draftConfig.smartPower);
-            setSliderRowEnabled(rowAodFps, seekAodFps, !draftConfig.dimFreeze);
-
-            // Sync preview framing baseline for pinch/drag gestures
-            previewCard.syncFramingState(curScale, curOx, curOy);
 
             if (currentPage == PAGE_CHARACTER) rebuildCharacterPickerList();
         } finally {
             updatingUi = false;
         }
+    }
+
+    private void syncFramingControls() {
+        boolean second = editSlot == 1 && draftConfig.duoEnabled;
+        float scale = second ? draftConfig.secondScale : draftConfig.scaleMultiplier;
+        float x = second ? draftConfig.secondOffsetX : draftConfig.offsetXDelta;
+        float y = second ? draftConfig.secondOffsetY : draftConfig.offsetYDelta;
+        sumFraming.setText(String.format(Locale.US, "%.2fx · X%+.2f Y%+.2f",
+                draftConfig.scaleMultiplier, draftConfig.offsetXDelta, draftConfig.offsetYDelta));
+        seekScale.setProgress(Math.round((scale - RearConfig.MIN_SCALE) * 100f));
+        seekOffsetX.setProgress(Math.round((x - RearConfig.MIN_OFFSET_X) * 100f));
+        seekOffsetY.setProgress(Math.round((y - RearConfig.MIN_OFFSET_Y) * 100f));
+        valScale.setText(String.format(Locale.US, "%.2fx", scale));
+        valOffsetX.setText(String.format(Locale.US, "%+.2f", x));
+        valOffsetY.setText(String.format(Locale.US, "%+.2f", y));
+        previewCard.syncFramingState(scale, x, y);
     }
 
     private void setSliderRowEnabled(LinearLayout row, SeekBar seekBar, boolean enabled) {
@@ -2345,38 +2200,12 @@ public final class SettingsActivity extends Activity {
             loadCharactersFromPrefs();
         }
 
-        int bakedCount = 0;
-        long totalBakeBytes = 0L;
-        for (CharacterPack.Summary s : characters) {
-            if (s.hasDeviceBake) {
-                bakedCount++;
-                totalBakeBytes += s.bakedBytes;
-            }
-        }
-        if (sumBake != null) {
-            sumBake.setText(bakedCount > 0
-                    ? String.format(Locale.US, "已保存 %d 套 (%s)", bakedCount, formatBytes(totalBakeBytes))
-                    : "未手动烘焙（使用内置）");
-        }
-
         String st = prefs.getString(RearConfigProvider.PREF_STATUS, "");
         long ts = prefs.getLong(RearConfigProvider.PREF_STATUS_TIME, 0L);
         homeStatusText.setText(formatHumanStatus(st, ts, characters.size()));
 
-        if (currentPage == PAGE_CHARACTER) {
-            boolean busy = isBakeRunning();
-            if (charsChanged || lastBakeBusy == null || lastBakeBusy != busy) {
-                lastBakeBusy = busy;
-                rebuildCharacterPickerList();
-            }
-        }
-        if (currentPage == PAGE_BAKE) {
-            refreshBakeProgressUi();
-            boolean busy = isBakeRunning();
-            if (charsChanged || lastBakeBusy == null || lastBakeBusy != busy) {
-                lastBakeBusy = busy;
-                rebuildBakeManagerList();
-            }
+        if (currentPage == PAGE_CHARACTER && charsChanged) {
+            rebuildCharacterPickerList();
         }
     }
 
@@ -2438,8 +2267,9 @@ public final class SettingsActivity extends Activity {
 
     private void rebuildCharacterPickerList() {
         // 1. Dynamic band filter pills (visible only in Character list view)
-        bandFilterRow.setVisibility(showingCostumes ? View.GONE : View.VISIBLE);
+        bandFilterScroll.setVisibility(showingCostumes ? View.GONE : View.VISIBLE);
         if (!showingCostumes) {
+            int filterScrollX = bandFilterScroll.getScrollX();
             bandFilterRow.removeAllViews();
             List<String> bands = new ArrayList<>();
             bands.add("全部");
@@ -2452,6 +2282,12 @@ public final class SettingsActivity extends Activity {
                 boolean active = bName.equals(selectedBandFilter);
                 TextView pill = new TextView(this);
                 pill.setText(bName);
+                pill.setSingleLine(true);
+                pill.setMaxWidth(dp(240));
+                pill.setEllipsize(TextUtils.TruncateAt.END);
+                pill.setMinHeight(dp(48));
+                pill.setSelected(active);
+                pill.setFocusable(true);
                 pill.setTextColor(active ? COLOR_TEXT : COLOR_SUB);
                 pill.setTextSize(12.5f);
                 pill.setTypeface(Typeface.DEFAULT_BOLD);
@@ -2471,6 +2307,7 @@ public final class SettingsActivity extends Activity {
                 if (i > 0) lp.leftMargin = dp(8);
                 bandFilterRow.addView(pill, lp);
             }
+            bandFilterScroll.post(() -> bandFilterScroll.scrollTo(filterScrollX, 0));
         }
 
         String currentTargetId = (editSlot == 1 && draftConfig.duoEnabled)
@@ -2520,6 +2357,7 @@ public final class SettingsActivity extends Activity {
                     @Override
                     public void onClick(View v) {
                         v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                        characterListScrollY = mainScroll.getScrollY();
                         selectedMemberKey = mKey;
                         showingCostumes = true;
                         rebuildCharacterPickerList();
@@ -2609,53 +2447,11 @@ public final class SettingsActivity extends Activity {
 
             TextView sub = new TextView(this);
             String voiceTag = s.voiceCount > 0 ? (s.voiceCount + "语音") : "无语音";
-            sub.setText(s.band + " · " + voiceTag + (s.hasDeviceBake
-                    ? String.format(Locale.US, " · 已烘焙 %dfps", s.bakedSampleFps)
-                    : ""));
+            sub.setText(s.band + " · " + voiceTag);
             sub.setTextColor(COLOR_SUB);
             sub.setTextSize(12f);
             left.addView(sub);
             row.addView(left, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-            if (s.hasPhysics) {
-                boolean busy = isBakeRunning();
-                TextView bakeBtn = new TextView(this);
-                bakeBtn.setText(s.hasDeviceBake ? "重烘" : "烘焙");
-                bakeBtn.setTextColor(s.hasDeviceBake ? COLOR_SUB : COLOR_TEXT);
-                bakeBtn.setTextSize(12f);
-                bakeBtn.setTypeface(Typeface.DEFAULT_BOLD);
-                bakeBtn.setGravity(Gravity.CENTER);
-                bakeBtn.setBackground(pillDrawable(s.hasDeviceBake ? BG_CARD_ALT : COLOR_ACCENT, dp(12)));
-                bakeBtn.setPadding(dp(11), dp(5), dp(11), dp(5));
-                bakeBtn.setAlpha(busy ? 0.45f : 1.0f);
-                bakeBtn.setEnabled(!busy);
-                bakeBtn.setOnClickListener(new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                        sendBakeCommand(PhysicsBaker.CMD_BAKE_ONE, s.id);
-                    }
-                });
-                if (s.hasDeviceBake) {
-                    bakeBtn.setOnLongClickListener(new View.OnLongClickListener() {
-                        @Override
-                        public boolean onLongClick(View v) {
-                            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                            new AlertDialog.Builder(SettingsActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                                    .setTitle("删除烘焙缓存")
-                                    .setMessage("删除「" + extractCostumeDisplayName(s, selectedMemberName) + "」的离线烘焙缓存？")
-                                    .setPositiveButton("删除", (d, w) -> sendBakeCommand(PhysicsBaker.CMD_DELETE_ONE, s.id))
-                                    .setNegativeButton("取消", null)
-                                    .show();
-                            return true;
-                        }
-                    });
-                }
-                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                blp.rightMargin = dp(10);
-                row.addView(bakeBtn, blp);
-            }
 
             TextView check = new TextView(this);
             check.setText(selected ? "✓" : "");
@@ -2783,198 +2579,6 @@ public final class SettingsActivity extends Activity {
             if (i < voices.size() - 1) {
                 addDivider(voiceListContainer);
             }
-        }
-    }
-
-    private void rebuildBakeManagerList() {
-        int bakedCount = 0;
-        long totalBytes = 0L;
-        for (CharacterPack.Summary s : characters) {
-            if (s.hasDeviceBake) {
-                bakedCount++;
-                totalBytes += s.bakedBytes;
-            }
-        }
-        bakeManagerHeader.setText(String.format(Locale.US, "已保存烘焙（%d 套 · %s）",
-                bakedCount, formatBytes(totalBytes)));
-        bakeClearAllBtn.setVisibility(bakedCount > 0 ? View.VISIBLE : View.GONE);
-
-        boolean busy = isBakeRunning();
-        bakeListContainer.removeAllViews();
-        for (int i = 0; i < characters.size(); i++) {
-            final CharacterPack.Summary s = characters.get(i);
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(18), dp(12), dp(14), dp(12));
-
-            LinearLayout left = new LinearLayout(this);
-            left.setOrientation(LinearLayout.VERTICAL);
-            TextView title = new TextView(this);
-            title.setText(s.displayName);
-            title.setTextColor(COLOR_TEXT);
-            title.setTextSize(14f);
-            title.setSingleLine(true);
-            title.setEllipsize(TextUtils.TruncateAt.END);
-            left.addView(title);
-
-            TextView sub = new TextView(this);
-            if (s.hasDeviceBake) {
-                String dt = s.bakedAtMs > 0
-                        ? new SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(new Date(s.bakedAtMs))
-                        : "";
-                sub.setText(String.format(Locale.US, "已烘焙 · %dfps · %d动作 · %s %s",
-                        s.bakedSampleFps, s.bakedMotionCount, formatBytes(s.bakedBytes), dt));
-                sub.setTextColor(0xFF4ADE80);
-            } else if (s.hasPhysics) {
-                sub.setText("未手动烘焙（使用包内默认动作）");
-                sub.setTextColor(COLOR_SUB);
-            } else {
-                sub.setText("未包含 physics3.json");
-                sub.setTextColor(COLOR_SUB);
-            }
-            sub.setTextSize(11.5f);
-            left.addView(sub);
-            row.addView(left, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-            if (s.hasPhysics) {
-                TextView bakeBtn = new TextView(this);
-                bakeBtn.setText(s.hasDeviceBake ? "重烘" : "烘焙");
-                bakeBtn.setTextColor(COLOR_TEXT);
-                bakeBtn.setTextSize(12f);
-                bakeBtn.setGravity(Gravity.CENTER);
-                bakeBtn.setBackground(pillDrawable(busy ? BG_CARD_ALT : COLOR_ACCENT, dp(12)));
-                bakeBtn.setPadding(dp(11), dp(5), dp(11), dp(5));
-                bakeBtn.setEnabled(!busy);
-                bakeBtn.setOnClickListener(new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        sendBakeCommand(PhysicsBaker.CMD_BAKE_ONE, s.id);
-                    }
-                });
-                LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                bLp.leftMargin = dp(8);
-                row.addView(bakeBtn, bLp);
-            }
-
-            if (s.hasDeviceBake) {
-                TextView delBtn = new TextView(this);
-                delBtn.setText("删除");
-                delBtn.setTextColor(COLOR_DANGER);
-                delBtn.setTextSize(12f);
-                delBtn.setGravity(Gravity.CENTER);
-                delBtn.setBackground(pillDrawable(BG_CARD_ALT, dp(12)));
-                delBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
-                delBtn.setEnabled(!busy);
-                delBtn.setOnClickListener(new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        sendBakeCommand(PhysicsBaker.CMD_DELETE_ONE, s.id);
-                    }
-                });
-                LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                dLp.leftMargin = dp(6);
-                row.addView(delBtn, dLp);
-            }
-
-            bakeListContainer.addView(row);
-            if (i < characters.size() - 1) {
-                addDivider(bakeListContainer);
-            }
-        }
-    }
-
-    private boolean isBakeRunning() {
-        String raw = prefs.getString(RearConfigProvider.PREF_BAKE_STATE_JSON, "");
-        if (raw.isEmpty()) return false;
-        try {
-            return "running".equals(new JSONObject(raw).optString("state"));
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    private void refreshBakeProgressUi() {
-        String raw = prefs.getString(RearConfigProvider.PREF_BAKE_STATE_JSON, "");
-        if (raw.isEmpty()) {
-            bakeProgressBox.setVisibility(View.GONE);
-            bakeCurrentBtn.setVisibility(View.VISIBLE);
-            bakeAllBtn.setVisibility(View.VISIBLE);
-            bakeCancelBtn.setVisibility(View.GONE);
-            return;
-        }
-        try {
-            JSONObject obj = new JSONObject(raw);
-            String state = obj.optString("state", "idle");
-            boolean running = "running".equals(state);
-
-            bakeCurrentBtn.setVisibility(running ? View.GONE : View.VISIBLE);
-            bakeAllBtn.setVisibility(running ? View.GONE : View.VISIBLE);
-            bakeCancelBtn.setVisibility(running ? View.VISIBLE : View.GONE);
-
-            if ("idle".equals(state)) {
-                String msg = obj.optString("message", "");
-                if (msg.isEmpty()) {
-                    bakeProgressBox.setVisibility(View.GONE);
-                } else {
-                    bakeProgressBox.setVisibility(View.VISIBLE);
-                    bakeProgressBar.setProgress(0);
-                    bakeProgressPercent.setText("");
-                    bakeProgressDetail.setText(msg);
-                }
-                return;
-            }
-
-            bakeProgressBox.setVisibility(View.VISIBLE);
-            int percent = obj.optInt("percent", 0);
-            bakeProgressBar.setProgress(percent);
-            bakeProgressPercent.setText(percent + "%");
-
-            if (running) {
-                String charName = obj.optString("characterName", obj.optString("characterId", ""));
-                String motion = obj.optString("motionName", "");
-                int done = obj.optInt("done", 0);
-                int total = obj.optInt("total", 0);
-                bakeProgressDetail.setText(String.format(Locale.US,
-                        "正在烘焙 %s (%d/%d · %s)", charName, done, total, motion));
-            } else {
-                bakeProgressDetail.setText(obj.optString("message", state));
-            }
-        } catch (Throwable ignored) {
-            bakeProgressBox.setVisibility(View.GONE);
-        }
-    }
-
-    private void sendBakeCommand(String cmd, String charId) {
-        Intent intent = new Intent(RearConfigProvider.ACTION_BAKE_COMMAND);
-        intent.setPackage(RearConfigProvider.HOST);
-        intent.putExtra("cmd", cmd);
-        if (charId != null) {
-            intent.putExtra("characterId", charId);
-        }
-        intent.putExtra("sampleFps", draftConfig.bakeSampleFps);
-        sendBroadcast(intent);
-
-        if (PhysicsBaker.CMD_BAKE_ONE.equals(cmd) || PhysicsBaker.CMD_BAKE_ALL.equals(cmd)) {
-            Toast.makeText(this, "已开始后台物理烘焙，进度将实时更新", Toast.LENGTH_SHORT).show();
-            handler.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    refreshLiveFromPrefs();
-                }
-            }, 300L);
-        } else if (PhysicsBaker.CMD_CANCEL.equals(cmd)) {
-            Toast.makeText(this, "正在取消烘焙...", Toast.LENGTH_SHORT).show();
-        } else {
-            Toast.makeText(this, "正在清理烘焙缓存...", Toast.LENGTH_SHORT).show();
-            handler.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    refreshLiveFromPrefs();
-                }
-            }, 350L);
         }
     }
 
@@ -3154,7 +2758,6 @@ public final class SettingsActivity extends Activity {
         int aFps = seekActiveFps.getProgress() + 15;
         int iFps = seekIdleFps.getProgress() + 5;
         int aodF = seekAodFps.getProgress() + 5;
-        float aodB = (seekAodBright.getProgress() + 35) / 100f;
 
         // Enforce logical FPS hierarchy: activeFps >= idleFps >= aodFps
         if (changed == seekActiveFps) {
@@ -3172,7 +2775,6 @@ public final class SettingsActivity extends Activity {
                 .activeFps(aFps)
                 .idleFps(iFps)
                 .aodFps(aodF)
-                .aodBrightness(aodB)
                 .idleActionIntervalSec(idleSec)
                 .badgeNameScale(RearConfig.MIN_BADGE_SCALE + seekBadgeNameScale.getProgress() / 100f)
                 .badgeNameX(seekBadgeNameX.getProgress() / 100f)
@@ -3401,11 +3003,16 @@ public final class SettingsActivity extends Activity {
         }
     }
 
+    private boolean assetOperationRunning;
+
     private void importCharacterZipAsync(final Uri uri) {
+        if (assetOperationRunning) return;
+        assetOperationRunning = true;
         Toast.makeText(this, "正在分析并导入资源包...", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             final PackImporter.Result res = PackImporter.importZip(SettingsActivity.this, uri);
             runOnUiThread(() -> {
+                assetOperationRunning = false;
                 if (isFinishing() || isDestroyed()) return;
                 if (res.error != null || res.extractedFiles == 0) {
                     Toast.makeText(SettingsActivity.this,
@@ -3428,15 +3035,40 @@ public final class SettingsActivity extends Activity {
                 storyBackgrounds.addAll(CharacterPack.listStoryBackgrounds(SettingsActivity.this));
                 rebuildCharacterPickerList();
                 refreshEnvDiagnostics();
-                if (res.syncedToHost) {
-                    broadcastConfigUpdate();
-                }
-                String suffix = res.syncedToHost ? "，已自动同步到背屏宿主" : "（Root 同步宿主失败，请检查 Root 权限）";
-                Toast.makeText(SettingsActivity.this,
-                        "导入成功（" + res.extractedFiles + " 个文件，共 " + characters.size() + " 套角色）" + suffix,
-                        Toast.LENGTH_LONG).show();
+                finishAssetSync(res.syncError);
             });
         }, "RearImportCharZip").start();
+    }
+
+    private void syncLocalAssetsAsync() {
+        if (assetOperationRunning) return;
+        assetOperationRunning = true;
+        Toast.makeText(this, "正在同步资源到背屏…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            String error = PackImporter.syncToHost(this);
+            runOnUiThread(() -> {
+                assetOperationRunning = false;
+                if (!isFinishing() && !isDestroyed()) finishAssetSync(error);
+            });
+        }, "RearSyncAssets").start();
+    }
+
+    private void finishAssetSync(String error) {
+        if (error != null) {
+            new AlertDialog.Builder(this)
+                    .setTitle("背屏资源同步失败")
+                    .setMessage("资源已保存在本应用。背屏宿主可能尚未收到完整的服装文件。"
+                            + "\n" + error + "。可直接重试同步。")
+                    .setPositiveButton("重试同步", (dialog, which) -> syncLocalAssetsAsync())
+                    .setNegativeButton("关闭", null)
+                    .show();
+            return;
+        }
+        Intent intent = new Intent(RearConfigProvider.ACTION_CONFIG_CHANGED);
+        intent.setPackage(RearConfigProvider.HOST);
+        intent.putExtra(RearConfigProvider.EXTRA_RELOAD_CHARACTER_ASSETS, true);
+        sendBroadcast(intent);
+        Toast.makeText(this, "资源已同步到背屏", Toast.LENGTH_SHORT).show();
     }
 
     private void importBackgroundMediaAsync(final Uri uri, final boolean isVideo) {
@@ -3809,6 +3441,94 @@ public final class SettingsActivity extends Activity {
      * Live mirror of the real rear-screen GL renderer (zero duplicate Live2D rendering),
      * framed with the exact Xiaomi rear-camera phone shell mask (assets/rear_frame_mask.png).
      */
+    private static final class PreviewFrame extends LinearLayout {
+        private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private float outerLeft;
+        private float outerRight;
+        private float outerBottom;
+        private float outerRadius;
+        private float arcTop;
+
+        PreviewFrame(Context context) {
+            super(context);
+            borderPaint.setColor(BG_PAGE);
+            setWillNotDraw(false);
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            super.onLayout(changed, left, top, right, bottom);
+            RealRearPreviewCard card = (RealRearPreviewCard) getChildAt(0);
+            int border = getPaddingBottom();
+            outerLeft = card.getLeft() - border;
+            outerRight = card.getRight() + border;
+            outerBottom = card.getBottom() + border;
+            outerRadius = card.cornerRadius() + border;
+            arcTop = outerBottom - outerRadius;
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            // The upper corners and side gutters are opaque down to the start of the lower arc.
+            canvas.drawRect(0, 0, getWidth(), arcTop, borderPaint);
+            canvas.drawRoundRect(outerLeft, arcTop - outerRadius, outerRight, outerBottom,
+                    outerRadius, outerRadius, borderPaint);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            if (event.getActionMasked() != MotionEvent.ACTION_DOWN) return true;
+            float y = event.getY();
+            if (y <= arcTop) return true;
+            float x = event.getX();
+            float dx = Math.max(0f, Math.max(outerLeft + outerRadius - x,
+                    x - (outerRight - outerRadius)));
+            float dy = y - arcTop;
+            return dx * dx + dy * dy <= outerRadius * outerRadius;
+        }
+    }
+
+    private static final class CameraOverlayView extends View {
+        private static final float LENS_X = 135f;
+        private static final float TOP_LENS_Y = 135.5f;
+        private static final float BOTTOM_LENS_Y = 380.5f;
+        private static final float LENS_RADIUS = 105f;
+
+        private final Bitmap bitmap;
+        private final BitmapShader shader;
+        private final android.graphics.Matrix shaderMatrix = new android.graphics.Matrix();
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        private float scaleX;
+        private float scaleY;
+        private float radius;
+
+        CameraOverlayView(Context context, Bitmap bitmap) {
+            super(context);
+            this.bitmap = bitmap;
+            // The circular outline supplies the alpha, including over pinholes in the source.
+            bitmap.setHasAlpha(false);
+            shader = new BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            paint.setShader(shader);
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+            scaleX = (float) w / bitmap.getWidth();
+            scaleY = (float) h / bitmap.getHeight();
+            radius = LENS_RADIUS * Math.min(scaleX, scaleY);
+            shaderMatrix.setScale(scaleX, scaleY);
+            shader.setLocalMatrix(shaderMatrix);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            canvas.drawCircle(LENS_X * scaleX, TOP_LENS_Y * scaleY, radius, paint);
+            canvas.drawCircle(LENS_X * scaleX, BOTTOM_LENS_Y * scaleY, radius, paint);
+        }
+    }
+
     private static final class RealRearPreviewCard extends FrameLayout implements TextureView.SurfaceTextureListener {
         interface FramingGestureListener {
             void onFramingChanged(float scaleMul, float ox, float oy);
@@ -3825,7 +3545,6 @@ public final class SettingsActivity extends Activity {
         private boolean mirrorActive;
         private long lastMirrorFrameAt;
         private long mirrorRetryDelay = 2_000L;
-        private final ImageView frameMaskView;
         private final FramingGestureListener gestureListener;
         private final ScaleGestureDetector scaleDetector;
         private final GestureDetector doubleTapDetector;
@@ -3855,7 +3574,7 @@ public final class SettingsActivity extends Activity {
             setOutlineProvider(new ViewOutlineProvider() {
                 @Override
                 public void getOutline(View view, Outline outline) {
-                    float radius = view.getHeight() * 0.165f;
+                    float radius = cornerRadius();
                     outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius);
                 }
             });
@@ -3865,15 +3584,13 @@ public final class SettingsActivity extends Activity {
             mirrorView.setSurfaceTextureListener(this);
             addView(mirrorView, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
-            frameMaskView = new ImageView(context);
-            frameMaskView.setScaleType(ImageView.ScaleType.FIT_XY);
             try (InputStream is = context.getAssets().open("rear_cameras_overlay.png")) {
                 Bitmap maskBmp = BitmapFactory.decodeStream(is);
                 if (maskBmp != null) {
-                    frameMaskView.setImageBitmap(maskBmp);
+                    addView(new CameraOverlayView(context, maskBmp),
+                            new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
                 }
             } catch (Throwable ignored) {}
-            addView(frameMaskView, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
             scaleDetector = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
                 @Override
@@ -4036,6 +3753,23 @@ public final class SettingsActivity extends Activity {
         @Override
         public boolean onInterceptTouchEvent(MotionEvent ev) {
             return true;
+        }
+
+        private float cornerRadius() {
+            return getHeight() * 0.165f;
+        }
+
+        @Override
+        public boolean dispatchTouchEvent(MotionEvent event) {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                float radius = cornerRadius();
+                float x = event.getX();
+                float y = event.getY();
+                float dx = Math.max(0f, Math.max(radius - x, x - (getWidth() - radius)));
+                float dy = Math.max(0f, Math.max(radius - y, y - (getHeight() - radius)));
+                if (dx * dx + dy * dy > radius * radius) return false;
+            }
+            return super.dispatchTouchEvent(event);
         }
 
         @Override

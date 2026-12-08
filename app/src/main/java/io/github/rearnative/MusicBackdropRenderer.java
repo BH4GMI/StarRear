@@ -273,18 +273,6 @@ final class MusicBackdropRenderer {
         int lowerW = Math.round(bw * 0.585f);
         drawLyricBlock(c, lyrics.lower, lowerX, bh * 0.43f, lowerW, bh, lyrics.lowerActive, Layout.Alignment.ALIGN_OPPOSITE);
 
-        // Optional subtle translation just below the lyric pair, no box/scrim
-        if (!lyrics.translation.isEmpty()) {
-            TextPaint caption = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-            caption.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
-            caption.setColor(0x99E8F2EE);
-            caption.setTextSize(bh * 0.040f);
-            caption.setTextAlign(Paint.Align.RIGHT);
-            caption.setShadowLayer(bh * 0.006f, 0f, bh * 0.003f, 0x80000000);
-            String text = TextUtils.ellipsize(lyrics.translation, caption, lowerW, TextUtils.TruncateAt.END).toString();
-            c.drawText(text, lowerX + lowerW, bh * 0.67f, caption);
-        }
-
         lyricTexId = uploadTexture(lyricTexId, lyricBitmap);
     }
 
@@ -295,9 +283,9 @@ final class MusicBackdropRenderer {
         paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         paint.setColor(active ? 0xDCF5FBF8 : 0x5AD0DDD9);
         paint.setTextSize(height * (active ? 0.068f : 0.062f));
-        if (!active) {
-            paint.setMaskFilter(new BlurMaskFilter(height * 0.0055f, BlurMaskFilter.Blur.NORMAL));
-        } else {
+        paint.setMaskFilter(new BlurMaskFilter(height * (active ? 0.0010f : 0.0055f),
+                BlurMaskFilter.Blur.NORMAL));
+        if (active) {
             paint.setShadowLayer(height * 0.010f, 0f, height * 0.004f, 0x90000000);
         }
         StaticLayout layout = StaticLayout.Builder.obtain(text, 0, text.length(), paint, width)
@@ -379,8 +367,7 @@ final class MusicBackdropRenderer {
         GLES20.glUseProgram(0);
     }
 
-    void release() {
-        deleteCoverTexture();
+    void releaseLyrics() {
         if (lyricTexId != 0) {
             try { GLES20.glDeleteTextures(1, new int[]{lyricTexId}, 0); } catch (Throwable ignored) {}
             lyricTexId = 0;
@@ -389,6 +376,12 @@ final class MusicBackdropRenderer {
             try { lyricBitmap.recycle(); } catch (Throwable ignored) {}
             lyricBitmap = null;
         }
+        cachedLyrics = null;
+    }
+
+    void release() {
+        deleteCoverTexture();
+        releaseLyrics();
         if (progFluid != 0) {
             try { GLES20.glDeleteProgram(progFluid); } catch (Throwable ignored) {}
             progFluid = 0;
@@ -398,7 +391,6 @@ final class MusicBackdropRenderer {
             progLyric = 0;
         }
         loadedCoverVersion = -1L;
-        cachedLyrics = null;
     }
 
     private void deleteCoverTexture() {

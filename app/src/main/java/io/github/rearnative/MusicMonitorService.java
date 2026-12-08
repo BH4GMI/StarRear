@@ -92,17 +92,16 @@ public final class MusicMonitorService extends NotificationListenerService {
     private static final long IDLE_SESSION_POLL_MS = 3000L;
     private static final long LYRIC_LOOKAHEAD_MS = 200L;
     private static final long STOP_GRACE_MS = 2000L;
-    private static final long FETCH_GRACE_MS = 4500L;
 
     private final ExecutorService netExec = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private MediaController lyricController;
+    private PlaybackState lyricPlaybackState;
     private final android.util.LruCache<String, List<LrcLine>> lrcCache = new android.util.LruCache<>(24);
     private final Runnable idleSessionPoll = new Runnable() {
         @Override
         public void run() {
-            if (!lastPlaying) {
-                refreshFromSessions();
-            }
+            refreshFromSessions();
             mainHandler.postDelayed(this, IDLE_SESSION_POLL_MS);
         }
     };
@@ -111,13 +110,16 @@ public final class MusicMonitorService extends NotificationListenerService {
         public void run() {
             if (!lastPlaying) return;
             updateSyncedLyricTick();
-            mainHandler.postDelayed(this, LYRIC_POLL_INTERVAL_MS);
+            if (lyricController != null) mainHandler.postDelayed(this, LYRIC_POLL_INTERVAL_MS);
         }
     };
     private final Runnable stopGraceRunnable = new Runnable() {
         @Override
         public void run() {
-            if (findActiveMusicController() != null) return;
+            if (findActiveMusicController() != null) {
+                refreshFromSessions();
+                return;
+            }
             lastPlaying = false;
             mainHandler.removeCallbacks(lyricTick);
             tickerLyric1 = "";
@@ -292,6 +294,8 @@ public final class MusicMonitorService extends NotificationListenerService {
     }
 
     private void detachAllTrackedControllers() {
+        lyricController = null;
+        lyricPlaybackState = null;
         for (MediaController mc : trackedControllers.values()) {
             try { mc.unregisterCallback(controllerCallback); } catch (Throwable ignored) {}
         }
@@ -408,13 +412,18 @@ public final class MusicMonitorService extends NotificationListenerService {
         }
 
         if (!playing) {
+            lyricController = null;
+            lyricPlaybackState = null;
             if (lastPlaying) {
-                mainHandler.removeCallbacks(stopGraceRunnable);
-                mainHandler.postDelayed(stopGraceRunnable, STOP_GRACE_MS);
+                if (!mainHandler.hasCallbacks(stopGraceRunnable)) {
+                    mainHandler.postDelayed(stopGraceRunnable, STOP_GRACE_MS);
+                }
             }
             return;
         }
         mainHandler.removeCallbacks(stopGraceRunnable);
+        lyricController = mc;
+        lyricPlaybackState = mc.getPlaybackState();
 
         lastPlaying = true;
         String trackKey = title + "|" + artist;
@@ -455,7 +464,11 @@ public final class MusicMonitorService extends NotificationListenerService {
                     }
                     if (ok && expectedKey.equals(syncedTrackKey)) {
                         coverVersion = SystemClock.elapsedRealtimeNanos();
-                        mainHandler.post(lyricTick);
+                        mainHandler.post(() -> {
+                            if (!connected || !expectedKey.equals(syncedTrackKey)) return;
+                            mainHandler.removeCallbacks(lyricTick);
+                            mainHandler.post(lyricTick);
+                        });
                     }
                 });
             }
@@ -466,11 +479,8 @@ public final class MusicMonitorService extends NotificationListenerService {
     }
 
     private void updateSyncedLyricTick() {
-        MediaController mc = findActiveMusicController();
-        if (mc == null) {
-            refreshFromSessions();
-            return;
-        }
+        MediaController mc = lyricController;
+        if (mc == null) return;
         String l1 = "";
         String l2 = "";
         String previous = "";
@@ -480,7 +490,11 @@ public final class MusicMonitorService extends NotificationListenerService {
         float phraseEnergy = 1.0f;
         List<LrcLine> lrc = syncedLrc;
         if (!lrc.isEmpty()) {
-            long posMs = estimatePositionMs(mc.getPlaybackState()) + LYRIC_LOOKAHEAD_MS;
+            if (!MUSIC_PACKAGES.contains(mc.getPackageName())) {
+                // Notification-only players do not register playback callbacks.
+                lyricPlaybackState = mc.getPlaybackState();
+            }
+            long posMs = estimatePositionMs(lyricPlaybackState) + LYRIC_LOOKAHEAD_MS;
             int start = 0;
             int end = lrc.size();
             while (start < end) {
@@ -800,8 +814,7 @@ public final class MusicMonitorService extends NotificationListenerService {
             i.putExtra("coverVersion", coverVer);
             i.putExtra("bpm", trackBpm);
             i.putExtra("phraseEnergy", phraseEnergy);
-            MediaController mc = findActiveMusicController();
-            long posMs = mc != null ? estimatePositionMs(mc.getPlaybackState()) : 0L;
+            long posMs = playing ? estimatePositionMs(lyricPlaybackState) : 0L;
             i.putExtra("posMs", posMs);
             long posRealtimeMs = SystemClock.elapsedRealtime();
             i.putExtra("posRealtimeMs", posRealtimeMs);

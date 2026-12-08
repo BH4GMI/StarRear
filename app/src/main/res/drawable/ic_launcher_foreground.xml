@@ -5,66 +5,111 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Rear screen chassis outline (Xiaomi 17 Pro rear OLED silhouette) -->
+
+    <!-- Subtle drop shadow behind rear screen module -->
     <path
-        android:pathData="M29,34 L79,34 C84.52,34 89,38.48 89,44 L89,64 C89,69.52 84.52,74 79,74 L29,74 C23.48,74 19,69.52 19,64 L19,44 C19,38.48 23.48,34 29,34 Z"
-        android:strokeWidth="2.4"
-        android:strokeColor="#66FFFFFF">
+        android:fillColor="#40050712"
+        android:pathData="M32.2,37.4 L75.8,37.4 C79.22,37.4 82,40.18 82,43.6 L82,67.2 C82,70.62 79.22,73.4 75.8,73.4 L32.2,73.4 C28.78,73.4 26,70.62 26,67.2 L26,43.6 C26,40.18 28.78,37.4 32.2,37.4 Z" />
+
+    <!-- Rear screen chassis (56x36 centered at 54,54 -> X: 26..82, Y: 36..72, ratio 1.56:1) -->
+    <path
+        android:pathData="M32.2,36 L75.8,36 C79.22,36 82,38.78 82,42.2 L82,65.8 C82,69.22 79.22,72 75.8,72 L32.2,72 C28.78,72 26,69.22 26,65.8 L26,42.2 C26,38.78 28.78,36 32.2,36 Z"
+        android:strokeWidth="1.6">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:startX="19"
-                android:startY="34"
-                android:endX="89"
-                android:endY="74"
+                android:startX="26"
+                android:startY="36"
+                android:endX="82"
+                android:endY="72"
                 android:type="linear">
-                <item android:offset="0.0" android:color="#FF0E111D" />
-                <item android:offset="1.0" android:color="#FF1A1F36" />
+                <item android:offset="0.0" android:color="#FF0B0E18" />
+                <item android:offset="0.55" android:color="#FF13182B" />
+                <item android:offset="1.0" android:color="#FF1B1D36" />
+            </gradient>
+        </aapt:attr>
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:startX="26"
+                android:startY="36"
+                android:endX="82"
+                android:endY="72"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#B3DCE8FF" />
+                <item android:offset="0.5" android:color="#6690A8D8" />
+                <item android:offset="1.0" android:color="#99C8B6FF" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Left dual camera rings -->
+    <!-- Subtle inner OLED top-right ambient glow -->
     <path
-        android:fillColor="#FF05070D"
-        android:strokeWidth="1.8"
-        android:strokeColor="#99B3C7FF"
-        android:pathData="M32,45.5m-6.2,0a6.2,6.2 0,1 1,12.4 0a6.2,6.2 0,1 1,-12.4 0" />
-    <path
-        android:fillColor="#FF2A3B6E"
-        android:pathData="M32,45.5m-2.5,0a2.5,2.5 0,1 1,5 0a2.5,2.5 0,1 1,-5 0" />
-
-    <path
-        android:fillColor="#FF05070D"
-        android:strokeWidth="1.8"
-        android:strokeColor="#99B3C7FF"
-        android:pathData="M32,62.5m-6.2,0a6.2,6.2 0,1 1,12.4 0a6.2,6.2 0,1 1,-12.4 0" />
-    <path
-        android:fillColor="#FF2A3B6E"
-        android:pathData="M32,62.5m-2.5,0a2.5,2.5 0,1 1,5 0a2.5,2.5 0,1 1,-5 0" />
-
-    <!-- Right side Live2D sparkle star -->
-    <path android:pathData="M62,40 C62.8,48.5 65.5,51.2 74,52 C65.5,52.8 62.8,55.5 62,64 C61.2,55.5 58.5,52.8 50,52 C58.5,51.2 61.2,48.5 62,40 Z">
+        android:pathData="M33,37.5 L75,37.5 C78.04,37.5 80.5,39.96 80.5,43 L80.5,65 C80.5,68.04 78.04,70.5 75,70.5 L33,70.5 C29.96,70.5 27.5,68.04 27.5,65 L27.5,43 C27.5,39.96 29.96,37.5 33,37.5 Z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:startX="50"
-                android:startY="40"
-                android:endX="74"
-                android:endY="64"
+                android:centerX="64"
+                android:centerY="49"
+                android:gradientRadius="22"
+                android:type="radial">
+                <item android:offset="0.0" android:color="#2E88C4FF" />
+                <item android:offset="1.0" android:color="#0088C4FF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Left dual camera rings (upper lens) -->
+    <path
+        android:fillColor="#FF05070E"
+        android:strokeWidth="1.35"
+        android:strokeColor="#A6B9CEFF"
+        android:pathData="M36.5,46.6m-5.1,0a5.1,5.1 0,1 1,10.2 0a5.1,5.1 0,1 1,-10.2 0" />
+    <path
+        android:fillColor="#FF25376B"
+        android:pathData="M36.5,46.6m-2.3,0a2.3,2.3 0,1 1,4.6 0a2.3,2.3 0,1 1,-4.6 0" />
+    <path
+        android:fillColor="#CCFFFFFF"
+        android:pathData="M35.4,45.5m-0.75,0a0.75,0.75 0,1 1,1.5 0a0.75,0.75 0,1 1,-1.5 0" />
+
+    <!-- Left dual camera rings (lower lens) -->
+    <path
+        android:fillColor="#FF05070E"
+        android:strokeWidth="1.35"
+        android:strokeColor="#A6B9CEFF"
+        android:pathData="M36.5,61.4m-5.1,0a5.1,5.1 0,1 1,10.2 0a5.1,5.1 0,1 1,-10.2 0" />
+    <path
+        android:fillColor="#FF25376B"
+        android:pathData="M36.5,61.4m-2.3,0a2.3,2.3 0,1 1,4.6 0a2.3,2.3 0,1 1,-4.6 0" />
+    <path
+        android:fillColor="#CCFFFFFF"
+        android:pathData="M35.4,60.3m-0.75,0a0.75,0.75 0,1 1,1.5 0a0.75,0.75 0,1 1,-1.5 0" />
+
+    <!-- Right side Live2D sparkle star -->
+    <path android:pathData="M60.5,41.5 C61.2,48.3 63.4,50.5 70.2,51.2 C63.4,51.9 61.2,54.1 60.5,60.9 C59.8,54.1 57.6,51.9 50.8,51.2 C57.6,50.5 59.8,48.3 60.5,41.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="50.8"
+                android:startY="41.5"
+                android:endX="70.2"
+                android:endY="60.9"
                 android:type="linear">
-                <item android:offset="0.0" android:color="#FFFFB3D9" />
-                <item android:offset="0.5" android:color="#FF9CC4FF" />
-                <item android:offset="1.0" android:color="#FF7CF7E4" />
+                <item android:offset="0.0" android:color="#FFFFB8DD" />
+                <item android:offset="0.5" android:color="#FFA6CCFF" />
+                <item android:offset="1.0" android:color="#FF7FF7E6" />
             </gradient>
         </aapt:attr>
     </path>
 
     <!-- Accent mini star -->
     <path
-        android:fillColor="#FFE8F1FF"
-        android:pathData="M76,43 C76.4,45.6 77.2,46.4 79.8,46.8 C77.2,47.2 76.4,48 76,50.6 C75.6,48 74.8,47.2 72.2,46.8 C74.8,46.4 75.6,45.6 76,43 Z" />
+        android:fillColor="#F0EEF5FF"
+        android:pathData="M72.4,43.8 C72.72,45.9 73.4,46.58 75.5,46.9 C73.4,47.22 72.72,47.9 72.4,50.0 C72.08,47.9 71.4,47.22 69.3,46.9 C71.4,46.58 72.08,45.9 72.4,43.8 Z" />
 
-    <!-- Subtle audio wave bars at bottom right -->
+    <!-- Rounded audio spectrum bars at bottom right -->
     <path
-        android:fillColor="#CC8AB4FF"
-        android:pathData="M52,66h2.6v4h-2.6z M57,63.5h2.6v6.5h-2.6z M62,65h2.6v5h-2.6z M67,62.5h2.6v7.5h-2.6z M72,65.5h2.6v4.5h-2.6z" />
+        android:fillColor="#D992BCFF"
+        android:pathData="
+            M53.2,64.8 L53.2,67.6 C53.2,68.26 53.74,68.8 54.4,68.8 C55.06,68.8 55.6,68.26 55.6,67.6 L55.6,64.8 C55.6,64.14 55.06,63.6 54.4,63.6 C53.74,63.6 53.2,64.14 53.2,64.8 Z
+            M57.6,62.8 L57.6,67.6 C57.6,68.26 58.14,68.8 58.8,68.8 C59.46,68.8 60.0,68.26 60.0,67.6 L60.0,62.8 C60.0,62.14 59.46,61.6 58.8,61.6 C58.14,61.6 57.6,62.14 57.6,62.8 Z
+            M62.0,64.0 L62.0,67.6 C62.0,68.26 62.54,68.8 63.2,68.8 C63.86,68.8 64.4,68.26 64.4,67.6 L64.4,64.0 C64.4,63.34 63.86,62.8 63.2,62.8 C62.54,62.8 62.0,63.34 62.0,64.0 Z
+            M66.4,62.2 L66.4,67.6 C66.4,68.26 66.94,68.8 67.6,68.8 C68.26,68.8 68.8,68.26 68.8,67.6 L68.8,62.2 C68.8,61.54 68.26,61.0 67.6,61.0 C66.94,61.0 66.4,61.54 66.4,62.2 Z
+            M70.8,64.6 L70.8,67.6 C70.8,68.26 71.34,68.8 72.0,68.8 C72.66,68.8 73.2,68.26 73.2,67.6 L73.2,64.6 C73.2,63.94 72.66,63.4 72.0,63.4 C71.34,63.4 70.8,63.94 70.8,64.6 Z" />
 </vector>

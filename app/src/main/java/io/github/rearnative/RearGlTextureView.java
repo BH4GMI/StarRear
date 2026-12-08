@@ -16,6 +16,14 @@ import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.TextureView;
 import android.view.View;
+import android.view.ViewConfiguration;
+
+import java.util.Locale;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Self-paced EGL TextureView for MIUI rear screen:
@@ -26,6 +34,8 @@ import android.view.View;
 public final class RearGlTextureView extends TextureView
         implements TextureView.SurfaceTextureListener, DisplayStateHub.Listener {
     private static final String TAG = "RearNative";
+    private static final ExecutorService STATUS_EXECUTOR = Executors.newSingleThreadExecutor();
+    private static final AtomicBoolean STATUS_IN_FLIGHT = new AtomicBoolean();
 
     private static volatile RearGlTextureView activeHostView;
     private static final Object MIRROR_LOCK = new Object();
@@ -56,11 +66,15 @@ public final class RearGlTextureView extends TextureView
     private final SceneRenderer renderer;
     private final Object lock = new Object();
     private RenderThread renderThread;
+    private RenderThread lastRenderThread;
+    private final Map<SurfaceTexture, RenderThread> surfaceThreads = new HashMap<>();
     private int surfaceRecoveryAttempts;
     private volatile boolean viewVisible = true;
     private volatile boolean attached = false;
     private volatile boolean released = false;
     private volatile Display attachedDisplay = null;
+    private boolean wakeGesture;
+    private long wakeTapDeadline = -1L;
     private DisplayManager displayManager = null;
     private DisplayManager.DisplayListener displayListener = null;
 
@@ -106,6 +120,31 @@ public final class RearGlTextureView extends TextureView
                 if (getParent() != null) {
                     getParent().requestDisallowInterceptTouchEvent(true);
                 }
+                Display display = attachedDisplay;
+                int state = display == null ? Display.STATE_UNKNOWN : display.getState();
+                wakeGesture = state == Display.STATE_OFF || state == Display.STATE_DOZE
+                        || state == Display.STATE_DOZE_SUSPEND;
+                if (wakeGesture) {
+                    wakeTapDeadline = event.getEventTime() + ViewConfiguration.getDoubleTapTimeout();
+                } else {
+                    wakeGesture = event.getEventTime() <= wakeTapDeadline;
+                    wakeTapDeadline = -1L;
+                }
+                if (wakeGesture) {
+                    sendTouch(0f, 0f, MotionEvent.ACTION_CANCEL, event.getEventTime());
+                    DisplayStateHub.notifyInteraction();
+                }
+            }
+            if (wakeGesture) {
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    if (action == MotionEvent.ACTION_CANCEL) {
+                        wakeTapDeadline = -1L;
+                    } else if (wakeTapDeadline >= 0L) {
+                        wakeTapDeadline = event.getEventTime() + ViewConfiguration.getDoubleTapTimeout();
+                    }
+                    wakeGesture = false;
+                }
+                return true;
             }
             if (action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_POINTER_UP) {
                 action = MotionEvent.ACTION_CANCEL;
@@ -160,7 +199,13 @@ public final class RearGlTextureView extends TextureView
                     Display cur = displayManager != null ? displayManager.getDisplay(targetId) : null;
                     if (cur != null) {
                         attachedDisplay = cur;
-                        DisplayStateHub.syncPhysicalDisplayState(cur.getState());
+                        int state = cur.getState();
+                        if (state == Display.STATE_OFF || state == Display.STATE_DOZE
+                                || state == Display.STATE_DOZE_SUSPEND) {
+                            renderer.onTouch(0f, 0f, MotionEvent.ACTION_CANCEL, getWidth(), getHeight(),
+                                    android.os.SystemClock.uptimeMillis());
+                        }
+                        DisplayStateHub.syncPhysicalDisplayState(state);
                         wakeRenderThread();
                     }
                 }
@@ -193,7 +238,9 @@ public final class RearGlTextureView extends TextureView
 
     private void startThread(SurfaceTexture surface, int width, int height) {
         synchronized (lock) {
-            renderThread = new RenderThread(surface, width, height);
+            renderThread = new RenderThread(surface, width, height, lastRenderThread);
+            lastRenderThread = renderThread;
+            surfaceThreads.put(surface, renderThread);
             renderThread.start();
         }
     }
@@ -209,26 +256,24 @@ public final class RearGlTextureView extends TextureView
 
     @Override
     public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
-        stopThread();
-        return true;
+        synchronized (lock) {
+            RenderThread owner = surfaceThreads.get(surface);
+            if (owner == null) return true;
+            if (renderThread == owner) renderThread = null;
+            owner.releaseSurfaceOnExit = true;
+            owner.requestStop();
+            return false;
+        }
     }
 
     @Override
     public void onSurfaceTextureUpdated(SurfaceTexture surface) {}
 
     private void stopThread() {
-        RenderThread t;
         synchronized (lock) {
-            t = renderThread;
+            RenderThread t = renderThread;
             renderThread = null;
-        }
-        if (t != null) {
-            t.requestStop();
-            try {
-                t.join(300);
-            } catch (InterruptedException ignored) {
-                Thread.currentThread().interrupt();
-            }
+            if (t != null) t.requestStop();
         }
     }
 
@@ -240,8 +285,39 @@ public final class RearGlTextureView extends TextureView
         }
     }
 
+    private static final class FrameTimings {
+        private int samples;
+        private long drawTotalNs;
+        private long swapTotalNs;
+        private long maxNs;
+
+        void record(long drawStartNs, long swapStartNs) {
+            long endNs = System.nanoTime();
+            samples++;
+            drawTotalNs += swapStartNs - drawStartNs;
+            swapTotalNs += endNs - swapStartNs;
+            maxNs = Math.max(maxNs, endNs - drawStartNs);
+        }
+
+        String summary() {
+            if (samples == 0) return "n=0";
+            double sampleNsPerMs = samples * 1_000_000.0;
+            return String.format(Locale.ROOT, "n=%d drawAvgMs=%.2f swapAvgMs=%.2f drawSwapMaxMs=%.2f",
+                    samples, drawTotalNs / sampleNsPerMs, swapTotalNs / sampleNsPerMs, maxNs / 1_000_000.0);
+        }
+
+        void reset() {
+            samples = 0;
+            drawTotalNs = 0L;
+            swapTotalNs = 0L;
+            maxNs = 0L;
+        }
+    }
+
     private final class RenderThread extends Thread {
         private final SurfaceTexture surfaceTexture;
+        private RenderThread predecessor;
+        private boolean releaseSurfaceOnExit;
         private final Object threadLock = new Object();
         private volatile boolean running = true;
         private int width;
@@ -258,11 +334,12 @@ public final class RearGlTextureView extends TextureView
         private int boundMirrorW = 0;
         private int boundMirrorH = 0;
 
-        RenderThread(SurfaceTexture surfaceTexture, int width, int height) {
+        RenderThread(SurfaceTexture surfaceTexture, int width, int height, RenderThread predecessor) {
             super("RearNativeGL");
             this.surfaceTexture = surfaceTexture;
             this.width = width;
             this.height = height;
+            this.predecessor = predecessor;
         }
 
         void updateSize(int w, int h) {
@@ -289,6 +366,11 @@ public final class RearGlTextureView extends TextureView
         public void run() {
             boolean rendererInitialized = false;
             try {
+                if (predecessor != null) {
+                    predecessor.join();
+                    predecessor = null;
+                }
+                if (!running || released) return;
                 if (!initEgl()) {
                     Log.e(TAG, "EGL init failed: 0x" + Integer.toHexString(EGL14.eglGetError()));
                     return;
@@ -301,6 +383,9 @@ public final class RearGlTextureView extends TextureView
                 int statFrames = 0;
                 int statMirrorFrames = 0;
                 boolean mainFrameSubmitted = false;
+                FrameTimings rearTimings = new FrameTimings();
+                FrameTimings mirrorTimings = new FrameTimings();
+                DisplayStateHub.RenderMode timingMode = null;
 
                 while (running && !released) {
                     long loopNs = System.nanoTime();
@@ -313,6 +398,13 @@ public final class RearGlTextureView extends TextureView
                     }
                     DisplayStateHub.RenderMode mode = DisplayStateHub.getEffectiveMode();
                     int targetFps = DisplayStateHub.getTargetFps(mode);
+                    boolean measure = DisplayStateHub.getConfig().debugLogEnabled;
+                    DisplayStateHub.RenderMode sampleMode = measure ? mode : null;
+                    if (sampleMode != timingMode) {
+                        rearTimings.reset();
+                        mirrorTimings.reset();
+                        timingMode = sampleMode;
+                    }
                     syncMirrorEglSurface();
                     boolean mainShouldRender = attached && viewVisible && targetFps > 0;
                     boolean mirrorActive = (mirrorEglSurface != EGL14.EGL_NO_SURFACE);
@@ -351,11 +443,14 @@ public final class RearGlTextureView extends TextureView
                         if (resized) {
                             renderer.onSurfaceChanged(w, h);
                         }
+                        long drawStartNs = measure ? System.nanoTime() : 0L;
                         renderer.onDrawFrame(timeSec, mode);
+                        long swapStartNs = measure ? System.nanoTime() : 0L;
                         if (!EGL14.eglSwapBuffers(eglDisplay, eglSurface)) {
                             throw new IllegalStateException("Rear EGL swap failed: 0x"
                                     + Integer.toHexString(EGL14.eglGetError()));
                         }
+                        if (measure) rearTimings.record(drawStartNs, swapStartNs);
                         statFrames++;
                         if (!mainFrameSubmitted) {
                             mainFrameSubmitted = true;
@@ -373,8 +468,11 @@ public final class RearGlTextureView extends TextureView
                                 renderer.onSurfaceChanged(boundMirrorW, boundMirrorH);
                                 DisplayStateHub.RenderMode mirrorMode =
                                         (mode == DisplayStateHub.RenderMode.PAUSED) ? DisplayStateHub.RenderMode.ACTIVE : mode;
+                                long drawStartNs = measure ? System.nanoTime() : 0L;
                                 renderer.onDrawFrame(timeSec, mirrorMode);
+                                long swapStartNs = measure ? System.nanoTime() : 0L;
                                 if (EGL14.eglSwapBuffers(eglDisplay, mirrorEglSurface)) {
+                                    if (measure) mirrorTimings.record(drawStartNs, swapStartNs);
                                     statMirrorFrames++;
                                     mirrorOk = true;
                                 }
@@ -409,16 +507,26 @@ public final class RearGlTextureView extends TextureView
                                 mode.name(), targetFps, fps, mirrorFps, curCfg.activeCharacter);
                         if (curCfg.debugLogEnabled) {
                             Log.i(TAG, "Render heartbeat: " + heartbeat);
+                            if (measure) {
+                                Log.i(TAG, "Frame timings: mode=" + mode.name()
+                                        + " rear[" + rearTimings.summary() + "]"
+                                        + " mirror[" + mirrorTimings.summary() + "]");
+                            }
                         }
                         reportStatusSafe(heartbeat);
                         statWindowStartNs = nowNs;
                         statFrames = 0;
                         statMirrorFrames = 0;
+                        rearTimings.reset();
+                        mirrorTimings.reset();
                     }
 
                     long frameBudgetNs = (!mainShouldRender && mirrorActive)
                             ? (1_000_000_000L / 30L)
                             : DisplayStateHub.getFrameBudgetNs(mode);
+                    if (mode == DisplayStateHub.RenderMode.AOD && renderer.isAodBackgroundFading()) {
+                        frameBudgetNs = Math.min(frameBudgetNs, 1_000_000_000L / 30L);
+                    }
                     if (frameBudgetNs <= 0L) {
                         frameBudgetNs = 1_000_000_000L / Math.max(1, Math.max(targetFps, mirrorActive ? 30 : 1));
                     }
@@ -461,7 +569,15 @@ public final class RearGlTextureView extends TextureView
                         renderer.onRelease();
                     } catch (Throwable ignored) {}
                 }
-                releaseEgl();
+                try {
+                    releaseEgl();
+                } finally {
+                    synchronized (lock) {
+                        surfaceThreads.remove(surfaceTexture, this);
+                        if (releaseSurfaceOnExit) surfaceTexture.release();
+                        if (lastRenderThread == this) lastRenderThread = null;
+                    }
+                }
                 if (running && !released) {
                     long backoffMs = Math.min(3000L, 350L << Math.min(3, surfaceRecoveryAttempts));
                     postDelayed(() -> {
@@ -478,13 +594,17 @@ public final class RearGlTextureView extends TextureView
         }
 
         private void reportStatusSafe(String status) {
-            try {
-                getContext().getContentResolver().call(
-                        RearConfigProvider.URI,
-                        RearConfigProvider.METHOD_REPORT_STATUS,
-                        status,
-                        null);
-            } catch (Throwable ignored) {}
+            if (!STATUS_IN_FLIGHT.compareAndSet(false, true)) return;
+            STATUS_EXECUTOR.execute(() -> {
+                try {
+                    if (released || !running) return;
+                    getContext().getContentResolver().call(
+                            RearConfigProvider.URI, RearConfigProvider.METHOD_REPORT_STATUS, status, null);
+                } catch (Throwable ignored) {
+                } finally {
+                    STATUS_IN_FLIGHT.set(false);
+                }
+            });
         }
 
         private boolean initEgl() {
