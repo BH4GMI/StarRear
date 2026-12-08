@@ -1271,12 +1271,12 @@ public final class Live2dSceneRenderer implements SceneRenderer {
                 // Soft-peak tanh wave + head-after-body 0.42 rad follow-through + slow phrase envelope
                 float bodyWave = (float) Math.tanh(Math.sin(swayPhase) * 1.15) / 0.8178f;
                 float headWave = (float) Math.tanh(Math.sin(swayPhase - 0.42) * 1.15) / 0.8178f;
-                float slowEnv = 0.86f + 0.14f * (float) Math.sin(swayPhase * 0.17);
+                float slowEnv = 0.90f + 0.10f * (float) Math.sin(swayPhase * 0.17);
 
-                float headZ = headWave * 4.4f * slowEnv * headSwayW;
-                float bodyZ = bodyWave * 2.2f * slowEnv * bodySwayW;
-                float headX = headWave * 2.2f * slowEnv * headSwayW;
-                float bodyX = bodyWave * 1.1f * slowEnv * bodySwayW;
+                float headZ = headWave * 8.2f * slowEnv * headSwayW;
+                float bodyZ = bodyWave * 3.8f * slowEnv * bodySwayW;
+                float headX = headWave * 4.2f * slowEnv * headSwayW;
+                float bodyX = bodyWave * 2.0f * slowEnv * bodySwayW;
 
                 // 2nd-harmonic U-curve nod blended smoothly with 1x nodPhase on High-BPM tracks (off in AOD)
                 float nodOsc = 0f;
@@ -1285,8 +1285,8 @@ public final class Live2dSceneRenderer implements SceneRenderer {
                     float fastNod = (float) Math.cos(nodPhase - 0.25);
                     nodOsc = harm2 * (1.0f - halfTimeMix) + fastNod * halfTimeMix;
                 }
-                float headY = (nodOsc * 1.55f - beatPulse * 2.4f) * headSwayW;
-                float bodyY = (nodOsc * 0.65f - beatPulse * 1.0f) * bodySwayW;
+                float headY = (nodOsc * 2.8f - beatPulse * 2.8f) * headSwayW;
+                float bodyY = (nodOsc * 1.2f - beatPulse * 1.2f) * bodySwayW;
 
                 addSoftClamped(m, idxAngleZ, headZ, 28.0f);
                 addSoftClamped(m, idxBodyAngleZ, bodyZ, 10.0f);
@@ -1297,7 +1297,7 @@ public final class Live2dSceneRenderer implements SceneRenderer {
 
                 // Subtle VOR eye counter-compensation keeps gaze alive instead of drifting mechanically
                 if (idxEyeBallX >= 0 && vorSwayW > 0.01f) {
-                    m.addParameterValue(idxEyeBallX, -headWave * 0.16f * vorSwayW);
+                    m.addParameterValue(idxEyeBallX, -headWave * 0.24f * vorSwayW);
                 }
                 // Subtle chest/shoulder breath coupling on beat trough
                 if (idxBreath >= 0 && bodySwayW > 0.01f) {

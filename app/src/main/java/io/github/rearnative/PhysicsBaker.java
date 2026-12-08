@@ -300,18 +300,45 @@ public final class PhysicsBaker {
                     }
                 }
 
-                // Append freshly baked linear physics curves.
+                // Append freshly baked simplified linear physics curves (skips static channels & decimates redundant keys).
+                boolean[] keepMask = new boolean[steps];
                 for (int p = 0; p < validParamIds.size(); p++) {
+                    float[] vals = recorded[p];
+                    float minV = vals[0];
+                    float maxV = vals[0];
+                    for (int s = 1; s < steps; s++) {
+                        if (vals[s] < minV) minV = vals[s];
+                        if (vals[s] > maxV) maxV = vals[s];
+                    }
+                    // Skip static physics channels that barely move during this motion
+                    if ((maxV - minV) < 0.004f && Math.abs(vals[0]) < 0.004f) {
+                        continue;
+                    }
                     JSONObject curveObj = new JSONObject();
                     curveObj.put("Target", "Parameter");
                     curveObj.put("Id", validParamIds.get(p));
                     JSONArray segs = new JSONArray();
-                    for (int s = 0; s < steps; s++) {
-                        if (s > 0) {
-                            segs.put(0); // Linear segment
+                    if ((maxV - minV) < 0.004f) {
+                        segs.put(round4(times[0]));
+                        segs.put(round4(vals[0]));
+                        segs.put(0);
+                        segs.put(round4(times[steps - 1]));
+                        segs.put(round4(vals[0]));
+                    } else {
+                        java.util.Arrays.fill(keepMask, false);
+                        keepMask[0] = true;
+                        keepMask[steps - 1] = true;
+                        simplifyRdp(times, vals, 0, steps - 1, 0.005f, keepMask);
+                        boolean firstPt = true;
+                        for (int s = 0; s < steps; s++) {
+                            if (!keepMask[s]) continue;
+                            if (!firstPt) {
+                                segs.put(0); // Linear segment
+                            }
+                            segs.put(round4(times[s]));
+                            segs.put(round4(vals[s]));
+                            firstPt = false;
                         }
-                        segs.put(round4(times[s]));
-                        segs.put(round4(recorded[p][s]));
                     }
                     curveObj.put("Segments", segs);
                     nonPhysicsCurves.put(curveObj);
@@ -751,6 +778,30 @@ public final class PhysicsBaker {
                     CharacterPack.serializeSummaries(list),
                     null);
         } catch (Throwable ignored) {}
+    }
+
+    private static void simplifyRdp(float[] times, float[] vals, int start, int end, float epsilon, boolean[] keep) {
+        if (end <= start + 1) return;
+        float t0 = times[start];
+        float v0 = vals[start];
+        float dt = times[end] - t0;
+        float dv = vals[end] - v0;
+        float maxErr = -1f;
+        int bestIdx = -1;
+        for (int i = start + 1; i < end; i++) {
+            float frac = dt > 1e-6f ? (times[i] - t0) / dt : 0f;
+            float interp = v0 + dv * frac;
+            float err = Math.abs(vals[i] - interp);
+            if (err > maxErr) {
+                maxErr = err;
+                bestIdx = i;
+            }
+        }
+        if (maxErr > epsilon && bestIdx > start && bestIdx < end) {
+            keep[bestIdx] = true;
+            simplifyRdp(times, vals, start, bestIdx, epsilon, keep);
+            simplifyRdp(times, vals, bestIdx, end, epsilon, keep);
+        }
     }
 
     private static void deleteRecursively(File f) {

@@ -477,7 +477,7 @@ public final class MusicMonitorService extends NotificationListenerService {
         String next = "";
         String translation = "";
         boolean lowerActive = false;
-        float phraseEnergy = 0.85f;
+        float phraseEnergy = 1.0f;
         List<LrcLine> lrc = syncedLrc;
         if (!lrc.isEmpty()) {
             long posMs = estimatePositionMs(mc.getPlaybackState()) + LYRIC_LOOKAHEAD_MS;
@@ -498,22 +498,22 @@ public final class MusicMonitorService extends NotificationListenerService {
                 if (idx + 1 < lrc.size()) {
                     long gap = lrc.get(idx + 1).timeMs - lrc.get(idx).timeMs;
                     if (gap > 6000L) {
-                        phraseEnergy = 0.52f;
+                        phraseEnergy = 0.82f;
                     } else if (gap <= 2500L) {
-                        phraseEnergy = 1.12f;
+                        phraseEnergy = 1.18f;
                     } else {
                         float t = (gap - 2500f) / 3500f;
-                        phraseEnergy = 1.0f - t * 0.38f;
+                        phraseEnergy = 1.08f - t * 0.20f;
                     }
                 } else {
-                    phraseEnergy = 0.58f;
+                    phraseEnergy = 0.86f;
                 }
             } else {
                 // Intro before first lyric timestamp: gentle listening energy
                 l1 = lrc.get(0).text;
                 if (lrc.size() > 1) l2 = lrc.get(1).text;
                 lowerActive = false;
-                phraseEnergy = 0.54f;
+                phraseEnergy = 0.85f;
             }
         } else if (!tickerLyric1.isEmpty() && (System.currentTimeMillis() - tickerLyricMs) < 25_000L) {
             l1 = tickerLyric1;
@@ -752,7 +752,7 @@ public final class MusicMonitorService extends NotificationListenerService {
             String line1, String line2, String previous, String next, String translation, boolean lowerActive,
             String title, String artist, long coverVer) {
         broadcastMusicState(playing, hasLyric, line1, line2, previous, next, translation, lowerActive,
-                title, artist, coverVer, 0.85f);
+                title, artist, coverVer, 1.0f);
     }
 
     private void broadcastMusicState(

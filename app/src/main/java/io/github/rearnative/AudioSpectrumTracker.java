@@ -29,7 +29,7 @@ final class AudioSpectrumTracker {
     private float musicBlend = 0f;
     private boolean lastMusicActive = false;
     private float smoothedBpm = 120f;
-    private float smoothedPhraseEnergy = 0.85f;
+    private float smoothedPhraseEnergy = 1.0f;
     private float halfTimeMix = 0f;
     private boolean lastAodMode = false;
 
@@ -296,8 +296,8 @@ final class AudioSpectrumTracker {
     float getSwayAmpFactor() {
         float bpm = Math.max(60.0f, smoothedBpm);
         float effectiveBpm = bpm * (1.0f - 0.5f * halfTimeMix);
-        float baseAmp = (float) Math.pow(105.0f / Math.max(65.0f, effectiveBpm), 0.35);
-        baseAmp = Math.max(0.76f, Math.min(1.06f, baseAmp));
+        float baseAmp = (float) Math.pow(115.0f / Math.max(70.0f, effectiveBpm), 0.28);
+        baseAmp = Math.max(0.92f, Math.min(1.16f, baseAmp));
         return baseAmp * smoothedPhraseEnergy;
     }
 
