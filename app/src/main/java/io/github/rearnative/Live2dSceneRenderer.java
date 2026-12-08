@@ -1289,20 +1289,20 @@ public final class Live2dSceneRenderer implements SceneRenderer {
                 float headWave = (float) Math.tanh(Math.sin(swayPhase - 0.42) * 1.15) / 0.8178f;
                 float slowEnv = 0.90f + 0.10f * (float) Math.sin(swayPhase * 0.17);
 
-                float headZ = headWave * 5.2f * slowEnv * headSwayW;
-                float bodyZ = bodyWave * 2.2f * slowEnv * bodySwayW;
-                float headX = headWave * 2.0f * slowEnv * headSwayW;
-                float bodyX = bodyWave * 0.9f * slowEnv * bodySwayW;
+                float headZ = headWave * 4.2f * slowEnv * headSwayW;
+                float bodyZ = bodyWave * 1.8f * slowEnv * bodySwayW;
+                float headX = headWave * 1.5f * slowEnv * headSwayW;
+                float bodyX = bodyWave * 0.7f * slowEnv * bodySwayW;
 
-                // Pronounced beat nod (AngleY) blended smoothly with 1x nodPhase on High-BPM tracks (off in AOD)
+                // Balanced beat nod (AngleY) blended smoothly with 1x nodPhase on High-BPM tracks (off in AOD)
                 float nodOsc = 0f;
                 if (!isAodSway) {
                     float harm2 = (float) Math.cos(swayPhase * 2.0 - 0.25);
                     float fastNod = (float) Math.cos(nodPhase - 0.25);
                     nodOsc = harm2 * (1.0f - halfTimeMix) + fastNod * halfTimeMix;
                 }
-                float headY = (nodOsc * 5.8f - beatPulse * 3.0f) * headSwayW;
-                float bodyY = (nodOsc * 1.8f - beatPulse * 1.1f) * bodySwayW;
+                float headY = (nodOsc * 3.8f - beatPulse * 2.4f) * headSwayW;
+                float bodyY = (nodOsc * 1.2f - beatPulse * 0.9f) * bodySwayW;
 
                 addSoftClamped(m, idxAngleZ, headZ, 28.0f);
                 addSoftClamped(m, idxBodyAngleZ, bodyZ, 10.0f);
