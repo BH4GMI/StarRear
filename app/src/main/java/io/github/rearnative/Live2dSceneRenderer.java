@@ -313,11 +313,25 @@ public final class Live2dSceneRenderer implements SceneRenderer {
             }
         }
         RearTouchGesture.Position gaze = cfg.eyeFollowEnabled ? touchGesture.target() : null;
-        float gazeX = gaze == null ? 0f : Math.max(-1f, Math.min(1f,
-                (gaze.x - CAMERA_CUTOUT_FRACTION) / (1f - CAMERA_CUTOUT_FRACTION) * 2f - 1f));
+        float gazeX1 = 0f;
+        float gazeX2 = 0f;
         float gazeY = gaze == null ? 0f : 1f - gaze.y * 2f;
-        l2dModel.setLookTarget(gazeX, gazeY, gaze != null, timeSeconds);
-        if (l2dModel2 != null) l2dModel2.setLookTarget(gazeX, gazeY, gaze != null, timeSeconds);
+        if (gaze != null) {
+            if (cfg.duoEnabled && pack2 != null && l2dModel2 != null) {
+                float aspect = (float) viewWidth / (float) Math.max(1, viewHeight);
+                float touchModelX = (gaze.x * 2.0f - 1.0f) * aspect - CAMERA_CUTOUT_FRACTION * aspect;
+                float x1 = (pack != null ? pack.offsetX : 0f) + cfg.offsetXDelta;
+                float x2 = pack2.offsetX + cfg.secondOffsetX;
+                gazeX1 = Math.max(-1f, Math.min(1f, (touchModelX - x1) * 1.15f));
+                gazeX2 = Math.max(-1f, Math.min(1f, (touchModelX - x2) * 1.15f));
+            } else {
+                gazeX1 = Math.max(-1f, Math.min(1f,
+                        (gaze.x - CAMERA_CUTOUT_FRACTION) / (1f - CAMERA_CUTOUT_FRACTION) * 2f - 1f));
+                gazeX2 = gazeX1;
+            }
+        }
+        l2dModel.setLookTarget(gazeX1, gazeY, gaze != null, timeSeconds);
+        if (l2dModel2 != null) l2dModel2.setLookTarget(gazeX2, gazeY, gaze != null, timeSeconds);
 
         boolean voiceSpeaking = voicePlayer.isPlaying();
         if (voiceSpeaking) {
@@ -329,13 +343,17 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         }
 
         boolean allowWave = (mode != DisplayStateHub.RenderMode.PAUSED);
+        boolean isAodMode = (mode == DisplayStateHub.RenderMode.AOD);
         // Only suppress false music-trigger if no external music was playing before voice started
         boolean suppressWave = voiceCooldown && !musicWasPlayingBeforeVoice;
-        audioSpectrum.update(cfg.waveEnabled, allowWave, suppressWave, dt, timeSeconds);
+        audioSpectrum.update(cfg.waveEnabled, allowWave, suppressWave, isAodMode, dt, timeSeconds);
 
         float swayBlend = (cfg.waveEnabled && !suppressWave)
                 ? (audioSpectrum.getMusicBlend() * audioSpectrum.getSwayAmpFactor()) : 0f;
         float swayPhase = audioSpectrum.getSwayPhase();
+        float nodPhase = audioSpectrum.getNodPhase();
+        float halfTimeMix = audioSpectrum.getHalfTimeMix();
+        boolean isAodSway = audioSpectrum.isAodSway();
         float bassEnergy = audioSpectrum.getBassEnergy();
         float beatPulse = audioSpectrum.getBeatPulse();
 
@@ -361,9 +379,9 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         }
         boolean cached = snapshotAllowed && characterSnapshot.matches(viewWidth, viewHeight);
         if (!cached) {
-            l2dModel.update(dt, physicsWeight, swayBlend, swayPhase, bassEnergy, beatPulse, lip1);
+            l2dModel.update(dt, physicsWeight, swayBlend, swayPhase, nodPhase, halfTimeMix, isAodSway, bassEnergy, beatPulse, lip1);
             if (l2dModel2 != null) {
-                l2dModel2.update(dt, currentPhysicsWeight, swayBlend, swayPhase + 0.55f, bassEnergy, beatPulse, lip2);
+                l2dModel2.update(dt, currentPhysicsWeight, swayBlend * 0.88f, swayPhase + 0.85f, nodPhase + 0.42f, halfTimeMix, isAodSway, bassEnergy, beatPulse, lip2);
             }
         }
 
@@ -967,23 +985,34 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         private PartialBakeLut.LookLut lookLut;
         private int[] lookParamIndices;
         private int idxMouthOpenY = -1;
-        private int idxAngleZ = -1;
-        private int idxBodyAngleZ = -1;
+        private int idxAngleX = -1;
         private int idxAngleY = -1;
+        private int idxAngleZ = -1;
+        private int idxBodyAngleX = -1;
         private int idxBodyAngleY = -1;
-        private float smoothDragX = 0f;
-        private float smoothDragY = 0f;
+        private int idxBodyAngleZ = -1;
+        private int idxEyeBallX = -1;
+        private int idxEyeBallY = -1;
+        private int idxBreath = -1;
+        private float eyeDragX = 0f;
+        private float eyeDragY = 0f;
+        private float headDragX = 0f;
+        private float headDragY = 0f;
+        private float bodyDragX = 0f;
+        private float bodyDragY = 0f;
         private float lookTargetX;
         private float lookTargetY;
-        private static final double LOOK_RETURN_SECONDS = 0.34;
+        private static final double LOOK_RETURN_SECONDS = 0.46;
         private boolean trackingLook;
+        private double lookTrackStart = -1.0;
         private double lookReturnStart = -1.0;
         private double lookFrameTime;
-        private float lookReturnX;
-        private float lookReturnY;
-        private CubismLook look;
+        private float eyeReturnX, eyeReturnY;
+        private float headReturnX, headReturnY;
+        private float bodyReturnX, bodyReturnY;
         private boolean playingInteraction = false;
-        private float interactionSwayDamp = 1.0f;
+        private float interactionBlend = 0.0f;
+        private float dragFocus = 0.0f;
 
         RearLive2dModel(CharacterPack pack) {
             this.pack = pack;
@@ -1002,30 +1031,20 @@ public final class Live2dSceneRenderer implements SceneRenderer {
                 updateScheduler.addUpdatableList(new CubismExpressionUpdater(expressionManager));
             }
             CubismIdManager ids = CubismFramework.getIdManager();
-            look = CubismLook.create();
-            List<CubismLook.LookParameterData> lookParams = new ArrayList<>();
-            lookParams.add(new CubismLook.LookParameterData(
-                    ids.getId(CubismDefaultParameterId.ParameterId.ANGLE_X.getId()), 25.0f));
-            lookParams.add(new CubismLook.LookParameterData(
-                    ids.getId(CubismDefaultParameterId.ParameterId.ANGLE_Y.getId()), 0.0f, 25.0f));
-            lookParams.add(new CubismLook.LookParameterData(
-                    ids.getId(CubismDefaultParameterId.ParameterId.ANGLE_Z.getId()), 0.0f, 0.0f, -20.0f));
-            lookParams.add(new CubismLook.LookParameterData(
-                    ids.getId(CubismDefaultParameterId.ParameterId.BODY_ANGLE_X.getId()), 8.0f));
-            lookParams.add(new CubismLook.LookParameterData(
-                    ids.getId(CubismDefaultParameterId.ParameterId.EYE_BALL_X.getId()), 1.0f));
-            lookParams.add(new CubismLook.LookParameterData(
-                    ids.getId(CubismDefaultParameterId.ParameterId.EYE_BALL_Y.getId()), 0.0f, 1.0f));
-            look.setParameters(lookParams);
             updateScheduler.sortUpdatableList();
 
             CubismModel cmInit = getModel();
             cmInit.saveParameters();
             idxMouthOpenY = cmInit.getParameterIndex(ids.getId(CubismDefaultParameterId.ParameterId.MOUTH_OPEN_Y.getId()));
-            idxAngleZ = cmInit.getParameterIndex(ids.getId(CubismDefaultParameterId.ParameterId.ANGLE_Z.getId()));
-            idxBodyAngleZ = cmInit.getParameterIndex(ids.getId(CubismDefaultParameterId.ParameterId.BODY_ANGLE_Z.getId()));
+            idxAngleX = cmInit.getParameterIndex(ids.getId(CubismDefaultParameterId.ParameterId.ANGLE_X.getId()));
             idxAngleY = cmInit.getParameterIndex(ids.getId(CubismDefaultParameterId.ParameterId.ANGLE_Y.getId()));
+            idxAngleZ = cmInit.getParameterIndex(ids.getId(CubismDefaultParameterId.ParameterId.ANGLE_Z.getId()));
+            idxBodyAngleX = cmInit.getParameterIndex(ids.getId(CubismDefaultParameterId.ParameterId.BODY_ANGLE_X.getId()));
             idxBodyAngleY = cmInit.getParameterIndex(ids.getId(CubismDefaultParameterId.ParameterId.BODY_ANGLE_Y.getId()));
+            idxBodyAngleZ = cmInit.getParameterIndex(ids.getId(CubismDefaultParameterId.ParameterId.BODY_ANGLE_Z.getId()));
+            idxEyeBallX = cmInit.getParameterIndex(ids.getId(CubismDefaultParameterId.ParameterId.EYE_BALL_X.getId()));
+            idxEyeBallY = cmInit.getParameterIndex(ids.getId(CubismDefaultParameterId.ParameterId.EYE_BALL_Y.getId()));
+            idxBreath = cmInit.getParameterIndex(ids.getId(CubismDefaultParameterId.ParameterId.BREATH.getId()));
 
             // Load modular partial-bake LUTs (rhythm sway + look drag) for zero-CPU runtime composition
             rhythmLut = PartialBakeLut.RhythmLut.load(new File(pack.bakedDir, PartialBakeLut.RHYTHM_LUT_FILE));
@@ -1092,11 +1111,18 @@ public final class Live2dSceneRenderer implements SceneRenderer {
 
         void setLookTarget(float x, float y, boolean tracking, double timeSeconds) {
             if (tracking) {
+                if (!trackingLook) {
+                    lookTrackStart = timeSeconds;
+                }
                 lookReturnStart = -1.0;
             } else if (trackingLook) {
                 lookReturnStart = timeSeconds;
-                lookReturnX = smoothDragX;
-                lookReturnY = smoothDragY;
+                eyeReturnX = eyeDragX;
+                eyeReturnY = eyeDragY;
+                headReturnX = headDragX;
+                headReturnY = headDragY;
+                bodyReturnX = bodyDragX;
+                bodyReturnY = bodyDragY;
             }
             trackingLook = tracking;
             lookFrameTime = timeSeconds;
@@ -1110,21 +1136,44 @@ public final class Live2dSceneRenderer implements SceneRenderer {
 
         private void updateLookPosition(float dt) {
             if (trackingLook) {
-                float follow = (float) -Math.expm1(-dt / 0.026f);
-                smoothDragX += (lookTargetX - smoothDragX) * follow;
-                smoothDragY += (lookTargetY - smoothDragY) * follow;
+                // Soft capture ramp over first 0.20s prevents snap jump when crossing drag threshold
+                float captureT = lookTrackStart >= 0.0
+                        ? Math.max(0f, Math.min(1f, (float) ((lookFrameTime - lookTrackStart) / 0.20)))
+                        : 1f;
+                float ramp = captureT * captureT * (3f - 2f * captureT);
+                float eyeTau = 0.090f + (0.035f - 0.090f) * ramp;
+                float headTau = 0.180f + (0.110f - 0.180f) * ramp;
+                float bodyTau = 0.240f + (0.190f - 0.240f) * ramp;
+
+                float eyeFollow = (float) -Math.expm1(-dt / eyeTau);
+                float headFollow = (float) -Math.expm1(-dt / headTau);
+                float bodyFollow = (float) -Math.expm1(-dt / bodyTau);
+
+                eyeDragX += (lookTargetX - eyeDragX) * eyeFollow;
+                eyeDragY += (lookTargetY - eyeDragY) * eyeFollow;
+                headDragX += (lookTargetX - headDragX) * headFollow;
+                headDragY += (lookTargetY - headDragY) * headFollow;
+                bodyDragX += (lookTargetX - bodyDragX) * bodyFollow;
+                bodyDragY += (lookTargetY - bodyDragY) * bodyFollow;
             } else if (lookReturnStart >= 0.0) {
-                float progress = (float) ((lookFrameTime - lookReturnStart) / LOOK_RETURN_SECONDS);
+                double elapsed = Math.max(0.0, lookFrameTime - lookReturnStart);
+                float progress = (float) (elapsed / LOOK_RETURN_SECONDS);
                 if (progress >= 1f) {
-                    smoothDragX = 0f;
-                    smoothDragY = 0f;
+                    eyeDragX = eyeDragY = 0f;
+                    headDragX = headDragY = 0f;
+                    bodyDragX = bodyDragY = 0f;
                     lookReturnStart = -1.0;
                 } else {
-                    // Ease-out back with about 8% overshoot.
-                    float remaining = 1f - progress;
-                    float displacement = remaining * remaining * (2.5f * remaining - 1.5f);
-                    smoothDragX = lookReturnX * displacement;
-                    smoothDragY = lookReturnY * displacement;
+                    // Critically damped smoothstep return: eyes settle first, head & body follow smoothly
+                    float eyeP = Math.min(1f, (float) (elapsed / 0.32));
+                    float eyeRem = 1f - eyeP * eyeP * (3f - 2f * eyeP);
+                    float hbRem = 1f - progress * progress * (3f - 2f * progress);
+                    eyeDragX = eyeReturnX * eyeRem;
+                    eyeDragY = eyeReturnY * eyeRem;
+                    headDragX = headReturnX * hbRem;
+                    headDragY = headReturnY * hbRem;
+                    bodyDragX = bodyReturnX * hbRem;
+                    bodyDragY = bodyReturnY * hbRem;
                 }
             }
         }
@@ -1148,8 +1197,20 @@ public final class Live2dSceneRenderer implements SceneRenderer {
             }
         }
 
+        private static void addSoftClamped(CubismModel m, int idx, float delta, float limit) {
+            if (idx < 0 || Math.abs(delta) < 0.0001f) return;
+            float cur = m.getParameterValue(idx);
+            if ((cur > 0f && delta > 0f) || (cur < 0f && delta < 0f)) {
+                float ratio = Math.min(1f, Math.abs(cur) / limit);
+                float headroom = Math.max(0f, 1f - ratio * ratio);
+                delta *= headroom;
+            }
+            m.addParameterValue(idx, delta);
+        }
+
         void update(float deltaTimeSeconds, float livePhysicsWeight,
-                    float swayBlend, float swayPhase, float bassEnergy, float beatPulse, float lipSyncLevel) {
+                    float swayBlend, float swayPhase, float nodPhase, float halfTimeMix, boolean isAodSway,
+                    float bassEnergy, float beatPulse, float lipSyncLevel) {
             CubismModel m = getModel();
             if (m == null) return;
 
@@ -1166,7 +1227,28 @@ public final class Live2dSceneRenderer implements SceneRenderer {
 
             updateScheduler.onLateUpdate(m, deltaTimeSeconds);
             updateLookPosition(deltaTimeSeconds);
-            look.updateParameters(m, smoothDragX, smoothDragY);
+
+            // Asymmetric interaction envelope: 0.30s smoothstep in, 0.60s smoothstep out
+            if (playingInteraction) {
+                interactionBlend = Math.min(1.0f, interactionBlend + deltaTimeSeconds / 0.30f);
+            } else {
+                interactionBlend = Math.max(0.0f, interactionBlend - deltaTimeSeconds / 0.60f);
+            }
+            float actEnv = interactionBlend * interactionBlend * (3.0f - 2.0f * interactionBlend);
+
+            // Apply 3-tier Eye-Lead / Head-Mid / Body-Slow gaze with action protection
+            float lookHeadW = 1.0f - 0.65f * actEnv; // 35% head/body drag during interaction
+            float lookEyeW = 1.0f - 0.30f * actEnv;  // 70% eye drag during interaction
+            if (Math.abs(headDragX) > 0.0005f || Math.abs(headDragY) > 0.0005f
+                    || Math.abs(eyeDragX) > 0.0005f || Math.abs(eyeDragY) > 0.0005f
+                    || Math.abs(bodyDragX) > 0.0005f) {
+                addSoftClamped(m, idxAngleX, headDragX * 25.0f * lookHeadW, 29.0f);
+                addSoftClamped(m, idxAngleY, headDragY * 25.0f * lookHeadW, 29.0f);
+                addSoftClamped(m, idxAngleZ, headDragX * headDragY * -20.0f * lookHeadW, 29.0f);
+                addSoftClamped(m, idxBodyAngleX, bodyDragX * 8.0f * lookHeadW, 10.0f);
+                if (idxEyeBallX >= 0) m.addParameterValue(idxEyeBallX, eyeDragX * lookEyeW);
+                if (idxEyeBallY >= 0) m.addParameterValue(idxEyeBallY, eyeDragY * lookEyeW);
+            }
 
             // Real-time Lip Sync for voice playback (cached index, zero per-frame ID lookup)
             if (lipSyncLevel > 0.005f && idxMouthOpenY >= 0) {
@@ -1174,32 +1256,65 @@ public final class Live2dSceneRenderer implements SceneRenderer {
                 m.setParameterValue(idxMouthOpenY, Math.max(curMouth, lipSyncLevel));
             }
 
-            // Smoothly damp music sway during tap/interaction motions so head/body actions stay crisp
-            float targetSwayDamp = playingInteraction ? 0.22f : 1.0f;
-            interactionSwayDamp += (targetSwayDamp - interactionSwayDamp) * Math.min(1f, deltaTimeSeconds * 10f);
-            float effectiveSway = swayBlend * interactionSwayDamp;
+            // Dynamic drag focus envelope: gaze locks onto finger while body keeps gentle groove
+            float dragMag = Math.min(1.0f, (float) Math.hypot(headDragX, headDragY));
+            float targetDragFocus = trackingLook ? 1.0f : Math.min(1.0f, dragMag * 1.4f);
+            float focusRate = targetDragFocus > dragFocus ? 8.0f : 3.5f;
+            dragFocus += (targetDragFocus - dragFocus) * Math.min(1.0f, deltaTimeSeconds * focusRate);
 
-            // Overlay beat-locked, restrained head & body sway (cached indices, zero per-frame ID lookup)
-            if (effectiveSway > 0.01f) {
-                float s = (float) Math.sin(swayPhase);
-                float headZ = s * 4.2f * effectiveSway;
-                float bodyZ = s * 2.0f * effectiveSway;
-                float headY = -beatPulse * 2.8f * effectiveSway;
-                float bodyY = -beatPulse * 1.2f * effectiveSway;
-                if (idxAngleZ >= 0) m.addParameterValue(idxAngleZ, headZ);
-                if (idxBodyAngleZ >= 0) m.addParameterValue(idxBodyAngleZ, bodyZ);
-                if (idxAngleY >= 0) m.addParameterValue(idxAngleY, headY);
-                if (idxBodyAngleY >= 0) m.addParameterValue(idxBodyAngleY, bodyY);
+            // Channel-split sway weights: body retains groove, head/VOR yield cleanly to actions & drag
+            float bodySwayW = swayBlend * (1.0f - 0.72f * actEnv) * (1.0f - 0.58f * dragFocus);
+            float headSwayW = swayBlend * (1.0f - 0.90f * actEnv) * (1.0f - 0.84f * dragFocus);
+            float vorSwayW = swayBlend * (1.0f - actEnv) * (1.0f - dragFocus);
+
+            if (bodySwayW > 0.008f || headSwayW > 0.008f) {
+                // Soft-peak tanh wave + head-after-body 0.42 rad follow-through + slow phrase envelope
+                float bodyWave = (float) Math.tanh(Math.sin(swayPhase) * 1.15) / 0.8178f;
+                float headWave = (float) Math.tanh(Math.sin(swayPhase - 0.42) * 1.15) / 0.8178f;
+                float slowEnv = 0.86f + 0.14f * (float) Math.sin(swayPhase * 0.17);
+
+                float headZ = headWave * 4.4f * slowEnv * headSwayW;
+                float bodyZ = bodyWave * 2.2f * slowEnv * bodySwayW;
+                float headX = headWave * 2.2f * slowEnv * headSwayW;
+                float bodyX = bodyWave * 1.1f * slowEnv * bodySwayW;
+
+                // 2nd-harmonic U-curve nod blended smoothly with 1x nodPhase on High-BPM tracks (off in AOD)
+                float nodOsc = 0f;
+                if (!isAodSway) {
+                    float harm2 = (float) Math.cos(swayPhase * 2.0 - 0.25);
+                    float fastNod = (float) Math.cos(nodPhase - 0.25);
+                    nodOsc = harm2 * (1.0f - halfTimeMix) + fastNod * halfTimeMix;
+                }
+                float headY = (nodOsc * 1.55f - beatPulse * 2.4f) * headSwayW;
+                float bodyY = (nodOsc * 0.65f - beatPulse * 1.0f) * bodySwayW;
+
+                addSoftClamped(m, idxAngleZ, headZ, 28.0f);
+                addSoftClamped(m, idxBodyAngleZ, bodyZ, 10.0f);
+                addSoftClamped(m, idxAngleX, headX, 28.0f);
+                addSoftClamped(m, idxBodyAngleX, bodyX, 10.0f);
+                addSoftClamped(m, idxAngleY, headY, 28.0f);
+                addSoftClamped(m, idxBodyAngleY, bodyY, 10.0f);
+
+                // Subtle VOR eye counter-compensation keeps gaze alive instead of drifting mechanically
+                if (idxEyeBallX >= 0 && vorSwayW > 0.01f) {
+                    m.addParameterValue(idxEyeBallX, -headWave * 0.16f * vorSwayW);
+                }
+                // Subtle chest/shoulder breath coupling on beat trough
+                if (idxBreath >= 0 && bodySwayW > 0.01f) {
+                    float breathPulse = (0.5f - 0.5f * (float) Math.cos(swayPhase * 2.0)) * 0.28f * bodySwayW;
+                    m.addParameterValue(idxBreath, breathPulse);
+                }
             }
 
             // Compose partial-baked physics LUTs on demand (zero real-time physics CPU!)
             if (hasFullPartialBake()) {
-                if (effectiveSway > 0.01f && rhythmLut != null) {
-                    float amp = effectiveSway * (0.55f + 0.65f * bassEnergy);
+                if (bodySwayW > 0.01f && rhythmLut != null) {
+                    // Yield rhythm hair physics to lookLut near screen edges to prevent double-stacking
+                    float amp = bodySwayW * (0.55f + 0.65f * bassEnergy) * (1.0f - 0.55f * dragMag);
                     rhythmLut.applyAdditive(m, rhythmParamIndices, swayPhase, amp);
                 }
                 if (lookLut != null) {
-                    lookLut.applyAdditive(m, lookParamIndices, smoothDragX, smoothDragY);
+                    lookLut.applyAdditive(m, lookParamIndices, headDragX * lookHeadW, headDragY * lookHeadW);
                 }
             } else if (physics != null && livePhysicsWeight > 0.001f) {
                 for (int i = 0; i < physicsParamIndices.length; i++) {

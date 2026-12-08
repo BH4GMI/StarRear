@@ -477,6 +477,7 @@ public final class MusicMonitorService extends NotificationListenerService {
         String next = "";
         String translation = "";
         boolean lowerActive = false;
+        float phraseEnergy = 0.85f;
         List<LrcLine> lrc = syncedLrc;
         if (!lrc.isEmpty()) {
             long posMs = estimatePositionMs(mc.getPlaybackState()) + LYRIC_LOOKAHEAD_MS;
@@ -494,11 +495,25 @@ public final class MusicMonitorService extends NotificationListenerService {
                 if (first + 1 < lrc.size()) l2 = lrc.get(first + 1).text;
                 translation = lrc.get(idx).translation;
                 lowerActive = idx != first;
+                if (idx + 1 < lrc.size()) {
+                    long gap = lrc.get(idx + 1).timeMs - lrc.get(idx).timeMs;
+                    if (gap > 6000L) {
+                        phraseEnergy = 0.52f;
+                    } else if (gap <= 2500L) {
+                        phraseEnergy = 1.12f;
+                    } else {
+                        float t = (gap - 2500f) / 3500f;
+                        phraseEnergy = 1.0f - t * 0.38f;
+                    }
+                } else {
+                    phraseEnergy = 0.58f;
+                }
             } else {
-                // Intro before first lyric timestamp: keep music wallpaper alive with first pair preview
+                // Intro before first lyric timestamp: gentle listening energy
                 l1 = lrc.get(0).text;
                 if (lrc.size() > 1) l2 = lrc.get(1).text;
                 lowerActive = false;
+                phraseEnergy = 0.54f;
             }
         } else if (!tickerLyric1.isEmpty() && (System.currentTimeMillis() - tickerLyricMs) < 25_000L) {
             l1 = tickerLyric1;
@@ -525,7 +540,7 @@ public final class MusicMonitorService extends NotificationListenerService {
             lastSentLowerActive = lowerActive;
             lastSentCoverVersion = coverVersion;
             broadcastMusicState(true, hasLyric, l1, l2, previous, next, translation,
-                    lowerActive, lastTitle, lastArtist, coverVersion);
+                    lowerActive, lastTitle, lastArtist, coverVersion, phraseEnergy);
         }
     }
 
@@ -736,6 +751,14 @@ public final class MusicMonitorService extends NotificationListenerService {
             boolean playing, boolean hasLyric,
             String line1, String line2, String previous, String next, String translation, boolean lowerActive,
             String title, String artist, long coverVer) {
+        broadcastMusicState(playing, hasLyric, line1, line2, previous, next, translation, lowerActive,
+                title, artist, coverVer, 0.85f);
+    }
+
+    private void broadcastMusicState(
+            boolean playing, boolean hasLyric,
+            String line1, String line2, String previous, String next, String translation, boolean lowerActive,
+            String title, String artist, long coverVer, float phraseEnergy) {
         try {
             Intent i = new Intent(RearConfigProvider.ACTION_MUSIC_STATE);
             i.setPackage(RearConfigProvider.HOST);
@@ -751,13 +774,14 @@ public final class MusicMonitorService extends NotificationListenerService {
             i.putExtra("artist", artist);
             i.putExtra("coverVersion", coverVer);
             i.putExtra("bpm", trackBpm);
+            i.putExtra("phraseEnergy", phraseEnergy);
             MediaController mc = findActiveMusicController();
             long posMs = mc != null ? estimatePositionMs(mc.getPlaybackState()) : 0L;
             i.putExtra("posMs", posMs);
             long posRealtimeMs = SystemClock.elapsedRealtime();
             i.putExtra("posRealtimeMs", posRealtimeMs);
             DisplayStateHub.updateMusicState(playing, hasLyric, line1, line2, previous, next, translation, lowerActive,
-                    coverVer, trackBpm, posMs, posRealtimeMs);
+                    coverVer, trackBpm, posMs, posRealtimeMs, phraseEnergy);
             sendBroadcast(i);
         } catch (Throwable ignored) {}
     }

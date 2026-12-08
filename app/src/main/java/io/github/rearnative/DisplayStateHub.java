@@ -268,6 +268,7 @@ public final class DisplayStateHub {
     private static volatile MusicWallpaper musicWallpaper =
             new MusicWallpaper(false, "", "", "", "", "", false, 0L);
     private static volatile float trackBpm = 135f;
+    private static volatile float phraseEnergy = 0.85f;
     private static volatile long trackPosMs = 0L;
     private static volatile long trackPosRealtimeMs = 0L;
 
@@ -277,13 +278,14 @@ public final class DisplayStateHub {
 
     static void updateMusicState(boolean playing, boolean hasLyric, String l1, String l2,
                                  String previous, String next, String translation, boolean lowerActive,
-                                 long coverVer, float bpm, long posMs, long posRealtimeMs) {
+                                 long coverVer, float bpm, long posMs, long posRealtimeMs, float energy) {
         musicPlaying = playing;
         musicWallpaper = new MusicWallpaper(playing && hasLyric, l1, l2, previous, next,
                 translation, lowerActive, coverVer);
         if (bpm >= 55f && bpm <= 220f) {
             trackBpm = bpm;
         }
+        phraseEnergy = Math.max(0.45f, Math.min(1.20f, energy));
         trackPosMs = Math.max(0L, posMs);
         trackPosRealtimeMs = posRealtimeMs;
         notifyListeners(getEffectiveMode());
@@ -291,6 +293,10 @@ public final class DisplayStateHub {
 
     static float getTrackBpm() {
         return trackBpm;
+    }
+
+    static float getPhraseEnergy() {
+        return phraseEnergy;
     }
 
     static double getCurrentTrackPositionSec() {

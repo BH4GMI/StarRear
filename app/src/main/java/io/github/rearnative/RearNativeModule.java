@@ -93,12 +93,13 @@ public final class RearNativeModule implements IXposedHookLoadPackage {
                             String l2 = intent.getStringExtra("line2");
                             long cver = intent.getLongExtra("coverVersion", 0L);
                             float bpm = intent.getFloatExtra("bpm", 135f);
+                            float phraseEnergy = intent.getFloatExtra("phraseEnergy", 0.85f);
                             long posMs = intent.getLongExtra("posMs", 0L);
                             long posRt = intent.getLongExtra("posRealtimeMs", 0L);
                             DisplayStateHub.updateMusicState(playing, hasLyric, l1, l2,
                                     intent.getStringExtra("previousLine"), intent.getStringExtra("nextLine"),
                                     intent.getStringExtra("translation"),
-                                    intent.getBooleanExtra("lowerActive", false), cver, bpm, posMs, posRt);
+                                    intent.getBooleanExtra("lowerActive", false), cver, bpm, posMs, posRt, phraseEnergy);
                         } else if (Intent.ACTION_POWER_CONNECTED.equals(act)) {
                             if (DisplayStateHub.getConfig().chargingActionEnabled) {
                                 DisplayStateHub.triggerEventAction();

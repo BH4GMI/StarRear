@@ -25,8 +25,13 @@ final class AudioSpectrumTracker {
     private float bassAvg = 0.12f;
     private float beatPulse = 0f;
     private float swayPhase = 0f;
+    private float nodPhase = 0f;
     private float musicBlend = 0f;
     private boolean lastMusicActive = false;
+    private float smoothedBpm = 120f;
+    private float smoothedPhraseEnergy = 0.85f;
+    private float halfTimeMix = 0f;
+    private boolean lastAodMode = false;
 
     // Real-time Low-Frequency Onset + Median IBI BPM estimator (zero per-frame alloc)
     private static final int ENERGY_HIST_SIZE = 43;
@@ -41,7 +46,8 @@ final class AudioSpectrumTracker {
 
     AudioSpectrumTracker() {}
 
-    void update(boolean enabled, boolean allowActive, boolean suppressForVoice, float dt, double timeSec) {
+    void update(boolean enabled, boolean allowActive, boolean suppressForVoice, boolean isAod, float dt, double timeSec) {
+        lastAodMode = isAod;
         if (!enabled || !allowActive || suppressForVoice) {
             releaseVisualizer();
             decayToZero(dt);
@@ -58,7 +64,8 @@ final class AudioSpectrumTracker {
             return;
         }
 
-        musicBlend = 1.0f;
+        // Smooth 0.45s ease-in instead of snapping 0 -> 1
+        musicBlend = Math.min(1.0f, musicBlend + dt / 0.45f);
 
         // Real-time low-frequency Onset + Median IBI BPM tracking, falling back to track BPM from song data
         boolean hasRealFft = false;
@@ -84,19 +91,28 @@ final class AudioSpectrumTracker {
             }
         }
 
-        // Non-linear sway frequency compression above 135 BPM to prevent jitter on fast tracks
-        float effectiveBpm = estimatedBpm <= 135.0f
-                ? estimatedBpm
-                : (135.0f + 20.0f * (float) Math.tanh((estimatedBpm - 135.0f) / 30.0f));
-        float beatsPerSec = effectiveBpm / 60.0f;
-        if (estimatedBpm <= 135.0f) {
-            double trackSec = DisplayStateHub.getCurrentTrackPositionSec();
-            swayPhase = (float) ((trackSec * Math.PI * beatsPerSec) % (Math.PI * 200.0));
-        } else {
-            swayPhase += dt * (float) (Math.PI * beatsPerSec);
-            if (swayPhase > Math.PI * 200.0) {
-                swayPhase -= (float) (Math.PI * 200.0);
-            }
+        // Smooth BPM and LRC phrase energy for C1-continuous phase velocity (zero jumps across tempo changes)
+        float targetBpm = Math.max(60.0f, Math.min(220.0f, estimatedBpm));
+        smoothedBpm += (targetBpm - smoothedBpm) * Math.min(1.0f, dt * 2.5f);
+        float targetEnergy = DisplayStateHub.getPhraseEnergy();
+        smoothedPhraseEnergy += (targetEnergy - smoothedPhraseEnergy) * Math.min(1.0f, dt * 1.4f);
+
+        // Smooth Half-Time split above ~142-158 BPM: body/head sway drops to 0.5x BPM while nod keeps 1x BPM
+        float ht = Math.max(0f, Math.min(1f, (smoothedBpm - 142.0f) / 16.0f));
+        halfTimeMix = ht * ht * (3.0f - 2.0f * ht);
+        float swayBpm = smoothedBpm * (1.0f - 0.5f * halfTimeMix);
+        if (isAod) {
+            swayBpm = Math.min(swayBpm, 75.0f);
+        }
+        float nodBpm = isAod ? 0f : Math.min(smoothedBpm, 190.0f);
+
+        swayPhase += dt * (float) (Math.PI * (swayBpm / 60.0f));
+        if (swayPhase > Math.PI * 200.0) {
+            swayPhase -= (float) (Math.PI * 200.0);
+        }
+        nodPhase += dt * (float) (Math.PI * (nodBpm / 60.0f));
+        if (nodPhase > Math.PI * 200.0) {
+            nodPhase -= (float) (Math.PI * 200.0);
         }
     }
 
@@ -262,20 +278,27 @@ final class AudioSpectrumTracker {
         return swayPhase;
     }
 
+    float getNodPhase() {
+        return nodPhase;
+    }
+
+    float getHalfTimeMix() {
+        return halfTimeMix;
+    }
+
+    boolean isAodSway() {
+        return lastAodMode;
+    }
+
     /**
-     * Non-linear sway amplitude curve anchored at 135 BPM (~0.805):
-     * preserves natural sway <=135 BPM and attenuates steeply on faster tracks.
+     * Expressive sway amplitude curve paired with Half-Time high-BPM splitting and LRC phrase energy.
      */
     float getSwayAmpFactor() {
-        float bpm = Math.max(60.0f, estimatedBpm);
-        if (bpm <= 135.0f) {
-            float ratio = 115.0f / bpm;
-            float amp = (float) Math.pow(ratio, 1.35);
-            return Math.max(0.80f, Math.min(1.10f, amp));
-        }
-        float excess = (bpm - 135.0f) / 35.0f;
-        float amp = 0.805f / (1.0f + 1.45f * excess * excess);
-        return Math.max(0.18f, amp);
+        float bpm = Math.max(60.0f, smoothedBpm);
+        float effectiveBpm = bpm * (1.0f - 0.5f * halfTimeMix);
+        float baseAmp = (float) Math.pow(105.0f / Math.max(65.0f, effectiveBpm), 0.35);
+        baseAmp = Math.max(0.76f, Math.min(1.06f, baseAmp));
+        return baseAmp * smoothedPhraseEnergy;
     }
 
     boolean isMusicActive() {
