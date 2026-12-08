@@ -1244,11 +1244,11 @@ public final class Live2dSceneRenderer implements SceneRenderer {
             updateScheduler.onLateUpdate(m, deltaTimeSeconds);
             updateLookPosition(deltaTimeSeconds);
 
-            // Asymmetric interaction envelope: 0.30s smoothstep in, 0.60s smoothstep out
+            // Smooth asymmetric interaction envelope: 0.42s in, 0.85s out for seamless return to sway
             if (playingInteraction) {
-                interactionBlend = Math.min(1.0f, interactionBlend + deltaTimeSeconds / 0.30f);
+                interactionBlend = Math.min(1.0f, interactionBlend + deltaTimeSeconds / 0.42f);
             } else {
-                interactionBlend = Math.max(0.0f, interactionBlend - deltaTimeSeconds / 0.60f);
+                interactionBlend = Math.max(0.0f, interactionBlend - deltaTimeSeconds / 0.85f);
             }
             float actEnv = interactionBlend * interactionBlend * (3.0f - 2.0f * interactionBlend);
 
@@ -1272,16 +1272,16 @@ public final class Live2dSceneRenderer implements SceneRenderer {
                 m.setParameterValue(idxMouthOpenY, Math.max(curMouth, lipSyncLevel));
             }
 
-            // Dynamic drag focus envelope: gaze locks onto finger while body keeps gentle groove
+            // Dynamic drag focus envelope: soft release so sway rejoins smoothly without snapping
             float dragMag = Math.min(1.0f, (float) Math.hypot(headDragX, headDragY));
-            float targetDragFocus = trackingLook ? 1.0f : Math.min(1.0f, dragMag * 1.4f);
-            float focusRate = targetDragFocus > dragFocus ? 8.0f : 3.5f;
+            float targetDragFocus = trackingLook ? 1.0f : Math.min(1.0f, dragMag * 1.3f);
+            float focusRate = targetDragFocus > dragFocus ? 5.0f : 2.2f;
             dragFocus += (targetDragFocus - dragFocus) * Math.min(1.0f, deltaTimeSeconds * focusRate);
 
-            // Channel-split sway weights: body retains groove, head/VOR yield cleanly to actions & drag
-            float bodySwayW = swayBlend * (1.0f - 0.72f * actEnv) * (1.0f - 0.58f * dragFocus);
-            float headSwayW = swayBlend * (1.0f - 0.90f * actEnv) * (1.0f - 0.84f * dragFocus);
-            float vorSwayW = swayBlend * (1.0f - actEnv) * (1.0f - dragFocus);
+            // Keep natural groove alive during actions (38-55%) & drag (42-62%) so transitions feel effortless
+            float bodySwayW = swayBlend * (1.0f - 0.45f * actEnv) * (1.0f - 0.38f * dragFocus);
+            float headSwayW = swayBlend * (1.0f - 0.62f * actEnv) * (1.0f - 0.58f * dragFocus);
+            float vorSwayW = swayBlend * (1.0f - 0.80f * actEnv) * (1.0f - 0.85f * dragFocus);
 
             if (bodySwayW > 0.008f || headSwayW > 0.008f) {
                 // Soft-peak tanh wave + head-after-body 0.42 rad follow-through + slow phrase envelope
@@ -1289,20 +1289,20 @@ public final class Live2dSceneRenderer implements SceneRenderer {
                 float headWave = (float) Math.tanh(Math.sin(swayPhase - 0.42) * 1.15) / 0.8178f;
                 float slowEnv = 0.90f + 0.10f * (float) Math.sin(swayPhase * 0.17);
 
-                float headZ = headWave * 6.2f * slowEnv * headSwayW;
-                float bodyZ = bodyWave * 2.4f * slowEnv * bodySwayW;
-                float headX = headWave * 7.8f * slowEnv * headSwayW;
-                float bodyX = bodyWave * 1.3f * slowEnv * bodySwayW;
+                float headZ = headWave * 5.2f * slowEnv * headSwayW;
+                float bodyZ = bodyWave * 2.2f * slowEnv * bodySwayW;
+                float headX = headWave * 2.0f * slowEnv * headSwayW;
+                float bodyX = bodyWave * 0.9f * slowEnv * bodySwayW;
 
-                // 2nd-harmonic U-curve nod blended smoothly with 1x nodPhase on High-BPM tracks (off in AOD)
+                // Pronounced beat nod (AngleY) blended smoothly with 1x nodPhase on High-BPM tracks (off in AOD)
                 float nodOsc = 0f;
                 if (!isAodSway) {
                     float harm2 = (float) Math.cos(swayPhase * 2.0 - 0.25);
                     float fastNod = (float) Math.cos(nodPhase - 0.25);
                     nodOsc = harm2 * (1.0f - halfTimeMix) + fastNod * halfTimeMix;
                 }
-                float headY = (nodOsc * 2.4f - beatPulse * 2.6f) * headSwayW;
-                float bodyY = (nodOsc * 0.9f - beatPulse * 1.0f) * bodySwayW;
+                float headY = (nodOsc * 5.8f - beatPulse * 3.0f) * headSwayW;
+                float bodyY = (nodOsc * 1.8f - beatPulse * 1.1f) * bodySwayW;
 
                 addSoftClamped(m, idxAngleZ, headZ, 28.0f);
                 addSoftClamped(m, idxBodyAngleZ, bodyZ, 10.0f);
@@ -1313,7 +1313,7 @@ public final class Live2dSceneRenderer implements SceneRenderer {
 
                 // Subtle VOR eye counter-compensation keeps gaze alive instead of drifting mechanically
                 if (idxEyeBallX >= 0 && vorSwayW > 0.01f) {
-                    m.addParameterValue(idxEyeBallX, -headWave * 0.24f * vorSwayW);
+                    m.addParameterValue(idxEyeBallX, -headWave * 0.14f * vorSwayW);
                 }
                 // Subtle chest/shoulder breath coupling on beat trough
                 if (idxBreath >= 0 && bodySwayW > 0.01f) {
