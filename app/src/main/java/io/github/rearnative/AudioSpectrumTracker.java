@@ -296,9 +296,9 @@ final class AudioSpectrumTracker {
     float getSwayAmpFactor() {
         float bpm = Math.max(60.0f, smoothedBpm);
         float effectiveBpm = bpm * (1.0f - 0.5f * halfTimeMix);
-        float baseAmp = (float) Math.pow(115.0f / Math.max(70.0f, effectiveBpm), 0.28);
-        baseAmp = Math.max(0.92f, Math.min(1.16f, baseAmp));
-        return baseAmp * smoothedPhraseEnergy;
+        float baseAmp = (float) Math.pow(112.0f / Math.max(85.0f, effectiveBpm), 0.20);
+        baseAmp = Math.max(0.90f, Math.min(1.04f, baseAmp));
+        return Math.min(1.08f, baseAmp * smoothedPhraseEnergy);
     }
 
     boolean isMusicActive() {

@@ -124,6 +124,9 @@ public final class Live2dSceneRenderer implements SceneRenderer {
     private float currentBgScale = 1.0f;
     private float startBgScale = 1.0f;
     private float targetBgScale = 1.0f;
+    private float currentLyricScale = 1.0f;
+    private float startLyricScale = 1.0f;
+    private float targetLyricScale = 1.0f;
     private float brightAnimElapsed = 1.0f;
     private float brightAnimDuration = 0.0f;
     private float currentPhysicsWeight = 0.0f;
@@ -402,10 +405,10 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         bgMedia.sync(cfg);
         bgMedia.setPlaybackActive(mode == DisplayStateHub.RenderMode.ACTIVE
                 || mode == DisplayStateHub.RenderMode.IDLE);
-        boolean isAod = (mode == DisplayStateHub.RenderMode.AOD);
-        // AOD layered brightness: background & lyric/wave controlled by advanced AOD brightness settings
-        float charBright = isAod ? 1.0f : currentBrightness;
-        float lyricWaveBright = isAod ? cfg.aodLyricBrightness : currentBrightness;
+        // AOD layered brightness: character stays at 1.0 (OLED dims in AOD, no dark flash on wake);
+        // background & lyric/wave transition smoothly between AOD levels and active levels
+        float charBright = currentBrightness;
+        float lyricWaveBright = currentLyricScale;
         boolean musicWallpaper = wallpaper.active;
         if (musicWallpaper) {
             musicBackdrop.drawBackdrop(cfg.bgColor, wallpaper, viewWidth, viewHeight, bgScale, (float) timeSeconds);
@@ -869,6 +872,7 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         lastMode = null;
         currentBrightness = startBrightness = targetBrightness = 1.0f;
         currentBgScale = startBgScale = targetBgScale = 1.0f;
+        currentLyricScale = startLyricScale = targetLyricScale = 1.0f;
         currentPhysicsWeight = startPhysicsWeight = targetPhysicsWeight = 0.0f;
         brightAnimElapsed = 1.0f;
         brightAnimDuration = 0.0f;
@@ -881,13 +885,16 @@ public final class Live2dSceneRenderer implements SceneRenderer {
             RearConfig cfg,
             boolean resumedFromPause,
             float dt) {
-        float wantBright = (mode == DisplayStateHub.RenderMode.AOD) ? cfg.aodBrightness : 1.0f;
+        // Keep character brightness at 1.0 in AOD so AOD -> ACTIVE never flashes dark
+        float wantBright = 1.0f;
         float wantBg = (mode == DisplayStateHub.RenderMode.AOD) ? cfg.aodBgBrightness : cfg.bgBrightness;
+        float wantLyric = (mode == DisplayStateHub.RenderMode.AOD) ? cfg.aodLyricBrightness : 1.0f;
         float wantPhys = (mode == DisplayStateHub.RenderMode.ACTIVE && l2dModel.hasPhysics()) ? 1.0f : 0.0f;
 
         if (lastMode == null) {
             currentBrightness = startBrightness = targetBrightness = wantBright;
             currentBgScale = startBgScale = targetBgScale = wantBg;
+            currentLyricScale = startLyricScale = targetLyricScale = wantLyric;
             currentPhysicsWeight = startPhysicsWeight = targetPhysicsWeight = wantPhys;
             brightAnimElapsed = 1.0f;
             brightAnimDuration = 0.0f;
@@ -902,7 +909,8 @@ public final class Live2dSceneRenderer implements SceneRenderer {
 
         boolean modeChanged = (mode != lastMode);
         boolean brightTargetChanged = Math.abs(wantBright - targetBrightness) > 0.005f
-                || Math.abs(wantBg - targetBgScale) > 0.005f;
+                || Math.abs(wantBg - targetBgScale) > 0.005f
+                || Math.abs(wantLyric - targetLyricScale) > 0.005f;
         boolean physTargetChanged = Math.abs(wantPhys - targetPhysicsWeight) > 0.005f;
 
         if (resumedFromPause || modeChanged || brightTargetChanged || physTargetChanged) {
@@ -913,6 +921,9 @@ public final class Live2dSceneRenderer implements SceneRenderer {
                 startBgScale = 0.08f;
                 currentBgScale = 0.08f;
                 targetBgScale = wantBg;
+                startLyricScale = 0.15f;
+                currentLyricScale = 0.15f;
+                targetLyricScale = wantLyric;
                 brightAnimElapsed = 0.0f;
                 brightAnimDuration = 0.28f;
             } else if (modeChanged || brightTargetChanged) {
@@ -920,6 +931,7 @@ public final class Live2dSceneRenderer implements SceneRenderer {
                     // Snap immediately to AOD dim levels on the very first AOD frame (works with dimFreeze too)
                     startBrightness = currentBrightness = targetBrightness = wantBright;
                     startBgScale = currentBgScale = targetBgScale = wantBg;
+                    startLyricScale = currentLyricScale = targetLyricScale = wantLyric;
                     brightAnimElapsed = 1.0f;
                     brightAnimDuration = 0.0f;
                 } else {
@@ -927,6 +939,8 @@ public final class Live2dSceneRenderer implements SceneRenderer {
                     targetBrightness = wantBright;
                     startBgScale = currentBgScale;
                     targetBgScale = wantBg;
+                    startLyricScale = currentLyricScale;
+                    targetLyricScale = wantLyric;
                     brightAnimElapsed = 0.0f;
                     brightAnimDuration = 0.24f;
                 }
@@ -958,9 +972,11 @@ public final class Live2dSceneRenderer implements SceneRenderer {
             float easeOut = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
             currentBrightness = startBrightness + (targetBrightness - startBrightness) * easeOut;
             currentBgScale = startBgScale + (targetBgScale - startBgScale) * easeOut;
+            currentLyricScale = startLyricScale + (targetLyricScale - startLyricScale) * easeOut;
         } else {
             currentBrightness = targetBrightness;
             currentBgScale = targetBgScale;
+            currentLyricScale = targetLyricScale;
         }
 
         if (physicsAnimDuration > 0.0f && physicsAnimElapsed < physicsAnimDuration) {
@@ -1273,10 +1289,10 @@ public final class Live2dSceneRenderer implements SceneRenderer {
                 float headWave = (float) Math.tanh(Math.sin(swayPhase - 0.42) * 1.15) / 0.8178f;
                 float slowEnv = 0.90f + 0.10f * (float) Math.sin(swayPhase * 0.17);
 
-                float headZ = headWave * 8.2f * slowEnv * headSwayW;
-                float bodyZ = bodyWave * 3.8f * slowEnv * bodySwayW;
-                float headX = headWave * 4.2f * slowEnv * headSwayW;
-                float bodyX = bodyWave * 2.0f * slowEnv * bodySwayW;
+                float headZ = headWave * 6.2f * slowEnv * headSwayW;
+                float bodyZ = bodyWave * 2.4f * slowEnv * bodySwayW;
+                float headX = headWave * 7.8f * slowEnv * headSwayW;
+                float bodyX = bodyWave * 1.3f * slowEnv * bodySwayW;
 
                 // 2nd-harmonic U-curve nod blended smoothly with 1x nodPhase on High-BPM tracks (off in AOD)
                 float nodOsc = 0f;
@@ -1285,8 +1301,8 @@ public final class Live2dSceneRenderer implements SceneRenderer {
                     float fastNod = (float) Math.cos(nodPhase - 0.25);
                     nodOsc = harm2 * (1.0f - halfTimeMix) + fastNod * halfTimeMix;
                 }
-                float headY = (nodOsc * 2.8f - beatPulse * 2.8f) * headSwayW;
-                float bodyY = (nodOsc * 1.2f - beatPulse * 1.2f) * bodySwayW;
+                float headY = (nodOsc * 2.4f - beatPulse * 2.6f) * headSwayW;
+                float bodyY = (nodOsc * 0.9f - beatPulse * 1.0f) * bodySwayW;
 
                 addSoftClamped(m, idxAngleZ, headZ, 28.0f);
                 addSoftClamped(m, idxBodyAngleZ, bodyZ, 10.0f);
