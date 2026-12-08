@@ -1290,10 +1290,10 @@ public final class Live2dSceneRenderer implements SceneRenderer {
                 float yawWave = (float) Math.tanh(Math.sin(swayPhase - 0.85) * 1.15) / 0.8178f;
                 float slowEnv = 0.90f + 0.10f * (float) Math.sin(swayPhase * 0.17);
 
-                float headZ = headWave * 4.2f * slowEnv * headSwayW;
-                float bodyZ = bodyWave * 1.8f * slowEnv * bodySwayW;
-                float headX = yawWave * 3.2f * slowEnv * headSwayW;
-                float bodyX = bodyWave * 1.2f * slowEnv * bodySwayW;
+                float headZ = headWave * 5.0f * slowEnv * headSwayW;
+                float bodyZ = bodyWave * 2.2f * slowEnv * bodySwayW;
+                float headX = yawWave * 3.6f * slowEnv * headSwayW;
+                float bodyX = bodyWave * 1.4f * slowEnv * bodySwayW;
 
                 // Asymmetric crisp-down / soft-up beat nod (true 1x BPM, off in AOD)
                 float beatDip = 0f;
