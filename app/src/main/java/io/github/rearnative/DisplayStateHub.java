@@ -71,7 +71,9 @@ public final class DisplayStateHub {
                     return Math.max(cfg.aodFps, (cfg.activeFps + cfg.aodFps) / 2);
                 }
                 if (config.waveEnabled && isMusicLyricActive()) {
-                    return Math.max(cfg.aodFps, 15);
+                    // Scale AOD refresh rate gently with track BPM (12..24 fps) for smooth low-power sway
+                    int bpmFps = Math.max(12, Math.min(24, Math.round(trackBpm * 0.16f)));
+                    return Math.min(cfg.activeFps, Math.max(cfg.aodFps, bpmFps));
                 }
                 if (isMusicLyricActive()) return cfg.aodFps;
                 return cfg.dimFreeze ? 1 : cfg.aodFps;
