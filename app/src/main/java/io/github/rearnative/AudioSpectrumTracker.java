@@ -293,14 +293,13 @@ final class AudioSpectrumTracker {
     }
 
     /**
-     * Expressive sway amplitude curve paired with Half-Time high-BPM splitting and LRC phrase energy.
+     * Sway amplitude inversely proportional to BPM: slower songs sway broader, faster songs stay tighter.
      */
     float getSwayAmpFactor() {
-        float bpm = Math.max(60.0f, smoothedBpm);
-        float effectiveBpm = bpm * (1.0f - 0.5f * halfTimeMix);
-        float baseAmp = (float) Math.pow(112.0f / Math.max(85.0f, effectiveBpm), 0.20);
-        baseAmp = Math.max(0.90f, Math.min(1.04f, baseAmp));
-        return Math.min(1.08f, baseAmp * smoothedPhraseEnergy);
+        float bpm = Math.max(70.0f, Math.min(200.0f, smoothedBpm));
+        float baseAmp = (float) Math.pow(115.0f / bpm, 0.78);
+        baseAmp = Math.max(0.62f, Math.min(1.24f, baseAmp));
+        return Math.min(1.28f, baseAmp * smoothedPhraseEnergy);
     }
 
     boolean isMusicActive() {

@@ -1301,8 +1301,8 @@ public final class Live2dSceneRenderer implements SceneRenderer {
                     float c = 0.5f + 0.5f * (float) Math.cos(nodPhase);
                     beatDip = (float) Math.pow(c, 1.65) - 0.36f;
                 }
-                float headY = (-beatDip * 4.4f - beatPulse * 2.2f) * headSwayW;
-                float bodyY = (-beatDip * 1.3f - beatPulse * 0.8f) * bodySwayW;
+                float headY = (-beatDip * 3.4f - beatPulse * 1.8f) * headSwayW;
+                float bodyY = (-beatDip * 1.0f - beatPulse * 0.7f) * bodySwayW;
 
                 addSoftClamped(m, idxAngleZ, headZ, 28.0f);
                 addSoftClamped(m, idxBodyAngleZ, bodyZ, 10.0f);

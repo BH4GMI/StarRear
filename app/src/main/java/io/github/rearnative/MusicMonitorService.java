@@ -508,6 +508,7 @@ public final class MusicMonitorService extends NotificationListenerService {
                 } else {
                     phraseEnergy = 0.86f;
                 }
+                trackBpm = estimateLocalBpmFromLrc(lrc, idx, trackBpm);
             } else {
                 // Intro before first lyric timestamp: gentle listening energy
                 l1 = lrc.get(0).text;
@@ -652,6 +653,30 @@ public final class MusicMonitorService extends NotificationListenerService {
             Log.w(TAG, "netease lrc failed: " + t.getMessage());
             return Collections.emptyList();
         }
+    }
+
+    /**
+     * Sliding-window local BPM around current lyric line so mid-song tempo changes are tracked smoothly.
+     */
+    private static float estimateLocalBpmFromLrc(List<LrcLine> lrc, int centerIdx, float fallbackBpm) {
+        if (lrc == null || lrc.size() < 4) return fallbackBpm;
+        int from = Math.max(1, centerIdx - 3);
+        int to = Math.min(lrc.size() - 1, centerIdx + 3);
+        List<Long> gaps = new ArrayList<>();
+        for (int i = from; i <= to; i++) {
+            long d = lrc.get(i).timeMs - lrc.get(i - 1).timeMs;
+            if (d >= 700L && d <= 8500L) {
+                gaps.add(d);
+            }
+        }
+        if (gaps.size() < 2) return fallbackBpm;
+        Collections.sort(gaps);
+        long medianMs = gaps.get(gaps.size() / 2);
+        float localEst = Math.max(70f, Math.min(200f,
+                460_000.0f / Math.max(1600.0f, Math.min(6200.0f, medianMs))));
+        float diffRatio = Math.abs(localEst - fallbackBpm) / Math.max(60f, fallbackBpm);
+        float blend = diffRatio > 0.18f ? 0.55f : 0.30f;
+        return fallbackBpm + (localEst - fallbackBpm) * blend;
     }
 
     /**
