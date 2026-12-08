@@ -97,19 +97,22 @@ final class AudioSpectrumTracker {
         float targetEnergy = DisplayStateHub.getPhraseEnergy();
         smoothedPhraseEnergy += (targetEnergy - smoothedPhraseEnergy) * Math.min(1.0f, dt * 1.4f);
 
-        // Always use Half-Time (0.5x BPM) for relaxed bar-level body/head sway + 1x BPM beat nod
+        // Always use Half-Time (0.5x BPM) for relaxed bar-level body/head sway + true 1x BPM beat nod
         halfTimeMix = 1.0f;
         float swayBpm = smoothedBpm * 0.5f;
         if (isAod) {
             swayBpm = Math.min(swayBpm, 65.0f);
         }
-        float nodBpm = isAod ? 0f : Math.min(smoothedBpm, 190.0f);
+        // True 1x BPM nod (2*PI per beat), softly capped <=145 BPM so 180+ BPM stays crisp without jitter
+        float nodBpm = isAod ? 0f : (smoothedBpm <= 135.0f
+                ? smoothedBpm
+                : 135.0f + 12.0f * (float) Math.tanh((smoothedBpm - 135.0f) / 35.0f));
 
         swayPhase += dt * (float) (Math.PI * (swayBpm / 60.0f));
         if (swayPhase > Math.PI * 200.0) {
             swayPhase -= (float) (Math.PI * 200.0);
         }
-        nodPhase += dt * (float) (Math.PI * (nodBpm / 60.0f));
+        nodPhase += dt * (float) (2.0 * Math.PI * (nodBpm / 60.0f));
         if (nodPhase > Math.PI * 200.0) {
             nodPhase -= (float) (Math.PI * 200.0);
         }

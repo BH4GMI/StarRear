@@ -1284,25 +1284,25 @@ public final class Live2dSceneRenderer implements SceneRenderer {
             float vorSwayW = swayBlend * (1.0f - 0.80f * actEnv) * (1.0f - 0.85f * dragFocus);
 
             if (bodySwayW > 0.008f || headSwayW > 0.008f) {
-                // Soft-peak tanh wave + head-after-body 0.42 rad follow-through + slow phrase envelope
+                // Soft-peak tanh wave + head-after-body lag + phase-offset 3D yaw (elliptical depth)
                 float bodyWave = (float) Math.tanh(Math.sin(swayPhase) * 1.15) / 0.8178f;
                 float headWave = (float) Math.tanh(Math.sin(swayPhase - 0.42) * 1.15) / 0.8178f;
+                float yawWave = (float) Math.tanh(Math.sin(swayPhase - 0.85) * 1.15) / 0.8178f;
                 float slowEnv = 0.90f + 0.10f * (float) Math.sin(swayPhase * 0.17);
 
                 float headZ = headWave * 4.2f * slowEnv * headSwayW;
                 float bodyZ = bodyWave * 1.8f * slowEnv * bodySwayW;
-                float headX = headWave * 1.5f * slowEnv * headSwayW;
-                float bodyX = bodyWave * 0.7f * slowEnv * bodySwayW;
+                float headX = yawWave * 3.2f * slowEnv * headSwayW;
+                float bodyX = bodyWave * 1.2f * slowEnv * bodySwayW;
 
-                // Balanced beat nod (AngleY) blended smoothly with 1x nodPhase on High-BPM tracks (off in AOD)
-                float nodOsc = 0f;
+                // Asymmetric crisp-down / soft-up beat nod (true 1x BPM, off in AOD)
+                float beatDip = 0f;
                 if (!isAodSway) {
-                    float harm2 = (float) Math.cos(swayPhase * 2.0 - 0.25);
-                    float fastNod = (float) Math.cos(nodPhase - 0.25);
-                    nodOsc = harm2 * (1.0f - halfTimeMix) + fastNod * halfTimeMix;
+                    float c = 0.5f + 0.5f * (float) Math.cos(nodPhase);
+                    beatDip = (float) Math.pow(c, 1.65) - 0.36f;
                 }
-                float headY = (nodOsc * 3.8f - beatPulse * 2.4f) * headSwayW;
-                float bodyY = (nodOsc * 1.2f - beatPulse * 0.9f) * bodySwayW;
+                float headY = (-beatDip * 4.4f - beatPulse * 2.2f) * headSwayW;
+                float bodyY = (-beatDip * 1.3f - beatPulse * 0.8f) * bodySwayW;
 
                 addSoftClamped(m, idxAngleZ, headZ, 28.0f);
                 addSoftClamped(m, idxBodyAngleZ, bodyZ, 10.0f);
