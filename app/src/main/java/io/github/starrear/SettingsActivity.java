@@ -1,4 +1,4 @@
-package io.github.rearnative;
+package io.github.starrear;
 
 import android.animation.ValueAnimator;
 import android.app.Activity;
@@ -85,6 +85,7 @@ public final class SettingsActivity extends Activity {
     private static final int REQ_PICK_IMAGE = 1001;
     private static final int REQ_PICK_VIDEO = 1002;
     private static final int REQ_PICK_CHAR_ZIP = 1003;
+    private TextView envLspText;
     private TextView envNotifText;
     private TextView envBatteryText;
     private TextView envPackCountText;
@@ -352,7 +353,7 @@ public final class SettingsActivity extends Activity {
         new android.app.AlertDialog.Builder(this)
                 .setTitle("欢迎使用 RearNative")
                 .setMessage("尚未检测到角色资源包。\n\n"
-                        + "1. 准备资源包 ZIP（如 RearNative-AssetPack-Full.zip，或单个角色 ZIP）\n"
+                        + "1. 准备资源包 ZIP（如 StarRear-AssetPack-Full.zip，或单个角色 ZIP）\n"
                         + "2. 点击下方「选择资源包」并选中该 ZIP\n"
                         + "3. 导入完成后会自动通过 Root 同步到背屏宿主\n\n"
                         + "存放位置：\n"
@@ -806,6 +807,13 @@ public final class SettingsActivity extends Activity {
 
         page.addView(sectionTitle("环境体检与快捷授权"));
         LinearLayout envCard = createCard();
+        envLspText = new TextView(this);
+        addNavRow(envCard, "LSPosed 模块状态", "需启用模块并勾选「背屏中心」作用域", envLspText,
+                v -> showLsposedGuideDialog());
+        addDivider(envCard);
+        addNavRow(envCard, "重启背屏服务（强行停止）", "打开背屏系统应用详情页，点击「强行停止」生效", new TextView(this),
+                v -> openHostAppDetails());
+        addDivider(envCard);
         envNotifText = new TextView(this);
         addNavRow(envCard, "通知使用权（歌词同步）", "用于识别音乐播放状态与实时歌词", envNotifText, v -> {
             try {
@@ -829,8 +837,8 @@ public final class SettingsActivity extends Activity {
         envPackCountText = new TextView(this);
         addNavRow(envCard, "本地角色包", "可在角色页导入 .zip 扩展角色", envPackCountText, v -> switchToPage(PAGE_CHARACTER));
         addDivider(envCard);
-        addNavRow(envCard, "同步本地资源到背屏", "重新发送已导入的角色、语音和背景", new TextView(this),
-                v -> syncLocalAssetsAsync());
+        addNavRow(envCard, "刷新背屏资源", "通知背屏按需加载已导入的角色、语音和背景", new TextView(this),
+                v -> notifyHostReloadAssets());
         page.addView(envCard, cardLp());
 
         TextView resetBtn = new TextView(this);
@@ -865,7 +873,48 @@ public final class SettingsActivity extends Activity {
         return page;
     }
 
+    private void openHostAppDetails() {
+        try {
+            Intent intent = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            intent.setData(Uri.parse("package:" + RearConfigProvider.HOST));
+            startActivity(intent);
+        } catch (Throwable t) {
+            Toast.makeText(this, "无法打开背屏应用设置页", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void showLsposedGuideDialog() {
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("LSPosed 启用与生效引导")
+                .setMessage("1. 打开 LSPosed 管理器（可在拨号盘输入 *#*#5776733#*#* 或从通知栏进入）\n"
+                        + "2. 在「模块」中启用 RearNative\n"
+                        + "3. 勾选作用域：背屏中心 (" + RearConfigProvider.HOST + ")\n"
+                        + "4. 点击下方「打开背屏应用信息」，点「强行停止」重启背屏，再点亮一次背屏即可生效。")
+                .setPositiveButton("打开背屏应用信息", (d, w) -> openHostAppDetails())
+                .setNeutralButton("尝试打开 LSPosed", (d, w) -> {
+                    try {
+                        Intent launch = getPackageManager().getLaunchIntentForPackage("org.lsposed.manager");
+                        if (launch != null) {
+                            startActivity(launch);
+                            return;
+                        }
+                        Intent dial = new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode("*#*#5776733#*#*")));
+                        startActivity(dial);
+                    } catch (Throwable ignored) {
+                        Toast.makeText(this, "请从通知栏或拨号盘 *#*#5776733#*#* 打开 LSPosed", Toast.LENGTH_LONG).show();
+                    }
+                })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
     private void refreshEnvDiagnostics() {
+        if (envLspText != null) {
+            long lastStatusMs = RearConfigProvider.prefs(this).getLong(RearConfigProvider.PREF_STATUS_TIME, 0L);
+            boolean active = lastStatusMs > 0L && (System.currentTimeMillis() - lastStatusMs) < 30L * 60L * 1000L;
+            envLspText.setText(active ? "已激活" : "未检测到");
+            envLspText.setTextColor(active ? COLOR_ACCENT : COLOR_DANGER);
+        }
         if (envNotifText != null) {
             boolean notifOk = false;
             try {
@@ -3005,14 +3054,73 @@ public final class SettingsActivity extends Activity {
 
     private boolean assetOperationRunning;
 
+    private AlertDialog showAssetProgressDialog(String title, String initialMsg,
+            android.widget.ProgressBar[] barOut, TextView[] msgOut) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(20);
+        box.setPadding(pad, dp(14), pad, dp(16));
+
+        TextView tv = new TextView(this);
+        tv.setText(initialMsg);
+        tv.setTextSize(14f);
+        tv.setTextColor(0xFFEAECEF);
+        box.addView(tv);
+
+        android.widget.ProgressBar bar = new android.widget.ProgressBar(
+                this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setIndeterminate(true);
+        bar.setMax(100);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(14));
+        blp.topMargin = dp(12);
+        box.addView(bar, blp);
+
+        barOut[0] = bar;
+        msgOut[0] = tv;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(box)
+                .setCancelable(false)
+                .create();
+        dialog.show();
+        return dialog;
+    }
+
     private void importCharacterZipAsync(final Uri uri) {
         if (assetOperationRunning) return;
         assetOperationRunning = true;
-        Toast.makeText(this, "正在分析并导入资源包...", Toast.LENGTH_SHORT).show();
+        final android.widget.ProgressBar[] barRef = new android.widget.ProgressBar[1];
+        final TextView[] msgRef = new TextView[1];
+        final AlertDialog progressDialog = showAssetProgressDialog(
+                "导入资源包", "正在准备解压…", barRef, msgRef);
         new Thread(() -> {
-            final PackImporter.Result res = PackImporter.importZip(SettingsActivity.this, uri);
+            final PackImporter.Result res = PackImporter.importZip(
+                    SettingsActivity.this, uri, (stage, percent, doneFiles, doneBytes) ->
+                            runOnUiThread(() -> {
+                                if (isFinishing() || isDestroyed() || !progressDialog.isShowing()) return;
+                                android.widget.ProgressBar bar = barRef[0];
+                                TextView tv = msgRef[0];
+                                if (percent >= 0) {
+                                    if (bar != null) {
+                                        bar.setIndeterminate(false);
+                                        bar.setProgress(Math.min(100, percent));
+                                    }
+                                    if (tv != null) {
+                                        double mb = doneBytes / (1024.0 * 1024.0);
+                                        tv.setText(String.format(Locale.US, "%s %d%% (%d 文件 · %.0f MB)",
+                                                stage, percent, doneFiles, mb));
+                                    }
+                                } else {
+                                    if (bar != null) bar.setIndeterminate(true);
+                                    if (tv != null) tv.setText(stage);
+                                }
+                            }));
             runOnUiThread(() -> {
                 assetOperationRunning = false;
+                try {
+                    if (progressDialog.isShowing()) progressDialog.dismiss();
+                } catch (Throwable ignored) {}
                 if (isFinishing() || isDestroyed()) return;
                 if (res.error != null || res.extractedFiles == 0) {
                     Toast.makeText(SettingsActivity.this,
@@ -3035,40 +3143,17 @@ public final class SettingsActivity extends Activity {
                 storyBackgrounds.addAll(CharacterPack.listStoryBackgrounds(SettingsActivity.this));
                 rebuildCharacterPickerList();
                 refreshEnvDiagnostics();
-                finishAssetSync(res.syncError);
+                notifyHostReloadAssets();
             });
         }, "RearImportCharZip").start();
     }
 
-    private void syncLocalAssetsAsync() {
-        if (assetOperationRunning) return;
-        assetOperationRunning = true;
-        Toast.makeText(this, "正在同步资源到背屏…", Toast.LENGTH_SHORT).show();
-        new Thread(() -> {
-            String error = PackImporter.syncToHost(this);
-            runOnUiThread(() -> {
-                assetOperationRunning = false;
-                if (!isFinishing() && !isDestroyed()) finishAssetSync(error);
-            });
-        }, "RearSyncAssets").start();
-    }
-
-    private void finishAssetSync(String error) {
-        if (error != null) {
-            new AlertDialog.Builder(this)
-                    .setTitle("背屏资源同步失败")
-                    .setMessage("资源已保存在本应用。背屏宿主可能尚未收到完整的服装文件。"
-                            + "\n" + error + "。可直接重试同步。")
-                    .setPositiveButton("重试同步", (dialog, which) -> syncLocalAssetsAsync())
-                    .setNegativeButton("关闭", null)
-                    .show();
-            return;
-        }
+    private void notifyHostReloadAssets() {
         Intent intent = new Intent(RearConfigProvider.ACTION_CONFIG_CHANGED);
         intent.setPackage(RearConfigProvider.HOST);
         intent.putExtra(RearConfigProvider.EXTRA_RELOAD_CHARACTER_ASSETS, true);
         sendBroadcast(intent);
-        Toast.makeText(this, "资源已同步到背屏", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "资源导入完成，已通知背屏刷新", Toast.LENGTH_SHORT).show();
     }
 
     private void importBackgroundMediaAsync(final Uri uri, final boolean isVideo) {

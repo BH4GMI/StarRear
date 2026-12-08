@@ -1,4 +1,4 @@
-package io.github.rearnative;
+package io.github.starrear;
 
 import android.graphics.Bitmap;
 import android.graphics.Canvas;

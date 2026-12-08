@@ -1,4 +1,4 @@
-package io.github.rearnative;
+package io.github.starrear;
 
 import android.media.audiofx.Visualizer;
 import android.util.Log;

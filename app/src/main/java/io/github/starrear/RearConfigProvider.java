@@ -1,4 +1,4 @@
-package io.github.rearnative;
+package io.github.starrear;
 
 import android.content.ContentProvider;
 import android.content.ContentValues;
@@ -11,6 +11,7 @@ import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import java.io.File;
 import java.io.FileNotFoundException;
+import java.util.ArrayList;
 import java.util.Arrays;
 
 /**
@@ -19,16 +20,21 @@ import java.util.Arrays;
  */
 public final class RearConfigProvider extends ContentProvider {
     public static final String HOST = "com.xiaomi.subscreencenter";
-    public static final String AUTHORITY = "io.github.rearnative.config";
-    public static final String ACTION_CONFIG_CHANGED = "io.github.rearnative.CONFIG_CHANGED";
+    public static final String AUTHORITY = "io.github.starrear.config";
+    public static final String ACTION_CONFIG_CHANGED = "io.github.starrear.CONFIG_CHANGED";
     public static final String EXTRA_RELOAD_CHARACTER_ASSETS = "reloadCharacterAssets";
-    public static final String ACTION_PREVIEW_SURFACE = "io.github.rearnative.PREVIEW_SURFACE";
-    public static final String ACTION_PREVIEW_TOUCH = "io.github.rearnative.PREVIEW_TOUCH";
-    public static final String ACTION_MUSIC_STATE = "io.github.rearnative.MUSIC_STATE";
+    public static final String ACTION_PREVIEW_SURFACE = "io.github.starrear.PREVIEW_SURFACE";
+    public static final String ACTION_PREVIEW_TOUCH = "io.github.starrear.PREVIEW_TOUCH";
+    public static final String ACTION_MUSIC_STATE = "io.github.starrear.MUSIC_STATE";
     public static final Uri URI = Uri.parse("content://" + AUTHORITY);
     public static final Uri BG_IMAGE_URI = Uri.parse("content://" + AUTHORITY + "/bg/image");
     public static final Uri BG_VIDEO_URI = Uri.parse("content://" + AUTHORITY + "/bg/video");
     public static final Uri MUSIC_COVER_URI = Uri.parse("content://" + AUTHORITY + "/bg/music_cover");
+    public static final String ASSET_PATH_PREFIX = "/asset/";
+
+    public static Uri assetUri(String relativePath) {
+        return Uri.parse("content://" + AUTHORITY + ASSET_PATH_PREFIX + Uri.encode(relativePath, "/"));
+    }
 
     public static File getMusicCoverFile(Context context) {
         return new File(getBgDir(context), "music_cover.jpg");
@@ -54,6 +60,9 @@ public final class RearConfigProvider extends ContentProvider {
     public static final String METHOD_CONFIG = "config";
     public static final String METHOD_REPORT_CHARACTERS = "reportCharacters";
     public static final String METHOD_REPORT_STATUS = "reportStatus";
+    public static final String METHOD_LIST_CHARACTER_FILES = "listCharacterFiles";
+    public static final String EXTRA_FILE_PATHS = "paths";
+    public static final String EXTRA_FILE_SIZES = "sizes";
 
     static final String PREF_CHARACTERS_JSON = "reportedCharacters";
     static final String PREF_STATUS = "reportedStatus";
@@ -106,7 +115,51 @@ public final class RearConfigProvider extends ContentProvider {
             return Bundle.EMPTY;
         }
 
+        if (METHOD_LIST_CHARACTER_FILES.equals(method)) {
+            if (!callerAllowed) {
+                throw new SecurityException("Host or self UID required");
+            }
+            return listCharacterFiles(context, arg);
+        }
+
         throw new IllegalArgumentException("Unsupported call: " + method);
+    }
+
+    private static Bundle listCharacterFiles(Context context, String characterId) {
+        Bundle out = new Bundle();
+        ArrayList<String> paths = new ArrayList<>();
+        ArrayList<Long> sizeList = new ArrayList<>();
+        if (characterId != null && !characterId.isEmpty()
+                && !characterId.contains("/") && !characterId.contains("\\") && !characterId.contains("..")) {
+            File rootDir = CharacterPack.getRootDir(context);
+            File charDir = new File(CharacterPack.getCharactersDir(context), characterId);
+            if (charDir.isDirectory()) {
+                collectFilesRecursive(rootDir, charDir, paths, sizeList);
+            }
+        }
+        long[] sizes = new long[sizeList.size()];
+        for (int i = 0; i < sizes.length; i++) sizes[i] = sizeList.get(i);
+        out.putStringArrayList(EXTRA_FILE_PATHS, paths);
+        out.putLongArray(EXTRA_FILE_SIZES, sizes);
+        return out;
+    }
+
+    private static void collectFilesRecursive(File rootDir, File dir, ArrayList<String> paths, ArrayList<Long> sizes) {
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        String rootPrefix = rootDir.getAbsolutePath() + File.separator;
+        for (File f : children) {
+            if (f.isDirectory()) {
+                collectFilesRecursive(rootDir, f, paths, sizes);
+            } else if (f.isFile()) {
+                String abs = f.getAbsolutePath();
+                if (abs.startsWith(rootPrefix)) {
+                    String rel = abs.substring(rootPrefix.length()).replace('\\', '/');
+                    paths.add(rel);
+                    sizes.add(f.length());
+                }
+            }
+        }
     }
 
     @Override
@@ -131,6 +184,24 @@ public final class RearConfigProvider extends ContentProvider {
             target = getBgVideoFile(context);
         } else if ("/bg/music_cover".equals(path)) {
             target = getMusicCoverFile(context);
+        } else if (path != null && path.startsWith(ASSET_PATH_PREFIX)) {
+            String rel = path.substring(ASSET_PATH_PREFIX.length());
+            if (rel.isEmpty() || rel.contains("..")) {
+                throw new SecurityException("Invalid asset path");
+            }
+            File rootDir = CharacterPack.getRootDir(context);
+            File candidate = new File(rootDir, rel);
+            try {
+                String rootCanon = rootDir.getCanonicalPath() + File.separator;
+                if (!candidate.getCanonicalPath().startsWith(rootCanon)) {
+                    throw new SecurityException("Path traversal blocked");
+                }
+            } catch (SecurityException se) {
+                throw se;
+            } catch (Throwable t) {
+                throw new FileNotFoundException("Cannot resolve asset path: " + rel);
+            }
+            target = candidate;
         } else {
             throw new FileNotFoundException("Unsupported URI: " + uri);
         }

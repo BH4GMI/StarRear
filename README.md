@@ -1,0 +1,74 @@
+# StarRear
+
+小米 17 Pro 背屏（`HyperOS 3` / `Android 15`，`com.xiaomi.subscreencenter`）原生 OpenGL ES 2.0 Live2D 桌宠与音乐壁纸模块。
+
+<p align="center">
+  <img src="docs/images/rear-screen.png" alt="StarRear 背屏实机效果" width="560" />
+</p>
+
+## 核心特点
+
+- **零 Root 按需跨进程加载**：完全移除 `su` 权限依赖。宿主进程通过 `RearConfigProvider` 按需拉取当前角色、语音与背景资源，仅缓存正在使用的素材（约 10–20 MB），不再重复复制整个 GB 级资源包。
+- **无需 `.mtz` 通用接管官方表盘**：同时支持接管 `WebViewScreenElement` 与系统原生 `MamlView`（如官方「团团」等背屏表盘），直接替换宿主表盘渲染层，开箱即用。
+- **原生 OpenGL ES 2.0 零 WebView 开销**：以自驱动 `RearGlTextureView` 替代 WebView 方案，配合每帧异常隔离与 EGL 恢复机制，画质清晰且长期运行稳定。
+- **4 档动态帧率与低功耗 AOD**：在 `ACTIVE` / `IDLE` / `AOD` / `PAUSED` 状态间平滑切换，结合静态 FBO 角色快照缓存（`CharacterSnapshot`）降低息屏显示功耗。
+- **音乐壁纸、同步歌词与音频律动**：通过 `NotificationListenerService` 捕获播放信息；专辑封面使用独立线程极速落盘并模糊渲染，叠加双行同步 LRC 歌词、28 段频谱波浪与非线性高 BPM 律动。
+- **设备端离线物理烘焙**：内置 `PhysicsBaker` + `PartialBakeLut`，支持按服装离线烘焙物理轨迹，运行时几乎不消耗 CPU 物理算力。
+- **零拷贝主屏镜像预览**：设置页顶部直接镜像宿主 EGL 画面，支持拖拽缩放构图、点击互动、实时切换角色/背景/模式。
+- **智能 `.zip` 导入与开箱引导**：支持 30,000 文件 / 4 GB 级大包流式解压与实时进度条；内置 LSPosed 激活心跳检测、作用域配置引导及一键跳转 `com.xiaomi.subscreencenter` 强行停止界面。
+
+## 架构概览
+
+```mermaid
+flowchart LR
+    UI["SettingsActivity\n(主屏设置 + 实时镜像预览)"] -->|配置 & 按需资源 IPC| CP["RearConfigProvider\n(0-Root 跨进程供应)"]
+    MS["MusicMonitorService\n(通知监听 + LRC + 独立封面线程)"] -->|状态同步| CP
+    CP --> MOD["StarRearModule\n(LSPosed Hook MamlView / WebView)"]
+    MOD --> GL["RearGlTextureView\n(独立 EGL 渲染线程)"]
+    GL --> REN["Live2dSceneRenderer\n(背景 + 歌词 + 频谱 + Cubism 4 角色)"]
+    REN -->|零拷贝共享 Surface| UI
+```
+
+## 环境要求
+
+- 带背屏的小米设备（已测试小米 17 Pro，`HyperOS 3` / `Android 15`，`com.xiaomi.subscreencenter`）
+- LSPosed 框架（作用域勾选 `com.xiaomi.subscreencenter`；**不需要**授予 StarRear Root 权限）
+- 如需背屏音乐壁纸与歌词：在系统设置中授予 **通知使用权**，并将 StarRear 设为 **无限制** 后台省电策略以确保息屏即时响应
+
+## 使用流程
+
+1. 安装 `dist/StarRear-*.apk`。
+2. 在 LSPosed 中启用 **StarRear** 模块并勾选作用域 `com.xiaomi.subscreencenter`。
+3. 打开 **StarRear**，点击 **导入角色 / 资源包 (.zip)** 导入资源包。
+4. 在应用内点击 **重启背屏服务（强行停止）**，点亮背屏即可自动接管当前表盘。
+
+## 从源码构建
+
+1. 从 Live2D 官网下载 **Cubism SDK for Java (5-r.5)** 并放置到：
+   ```text
+   sdk/CubismSdkForJava-5-r.5/
+   ├── Core/android/Live2DCubismCore.aar
+   └── Framework/framework/src/main/java/...
+   ```
+2. *(可选)* 复制 `keystore.properties.example` 为 `keystore.properties` 配置正式签名。
+3. 执行构建脚本：
+   ```powershell
+   # 离线 Debug 构建
+   .\build.ps1 -Offline
+
+   # Release 构建
+   .\build.ps1 -Release
+   ```
+
+## 资源包目录结构（`.zip`）
+
+```text
+rear-native/
+├── characters/<character-id>/
+│   ├── character.json
+│   └── ... (.moc3, .model3.json, textures, motions, expressions)
+├── voices/
+└── backgrounds/
+```
+
+更多源码入口与维护约定见 [CONTEXT.md](CONTEXT.md)。

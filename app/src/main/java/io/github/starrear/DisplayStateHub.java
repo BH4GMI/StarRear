@@ -1,4 +1,4 @@
-package io.github.rearnative;
+package io.github.starrear;
 
 import android.os.SystemClock;
 import android.view.Display;

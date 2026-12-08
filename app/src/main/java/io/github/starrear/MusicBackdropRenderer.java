@@ -1,4 +1,4 @@
-package io.github.rearnative;
+package io.github.starrear;
 
 import android.content.Context;
 import android.graphics.Bitmap;

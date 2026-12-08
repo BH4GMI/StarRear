@@ -1,4 +1,4 @@
-package io.github.rearnative;
+package io.github.starrear;
 
 /**
  * Classifies taps vs drags and keeps gaze stable under tap/double-tap noise.

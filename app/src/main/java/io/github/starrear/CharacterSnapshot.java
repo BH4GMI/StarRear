@@ -1,4 +1,4 @@
-package io.github.rearnative;
+package io.github.starrear;
 
 import android.opengl.GLES20;
 import android.util.Log;
@@ -66,7 +66,7 @@ final class CharacterSnapshot {
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, previousFramebuffer);
         GLES20.glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
         ready = complete;
-        if (ready) Log.d("RearNative", "Root character snapshot captured: " + width + "x" + height);
+        if (ready) Log.d("星羽背屏", "Root character snapshot captured: " + width + "x" + height);
     }
 
     int texture() {

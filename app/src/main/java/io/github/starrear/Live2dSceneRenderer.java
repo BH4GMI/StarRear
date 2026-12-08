@@ -1,4 +1,4 @@
-package io.github.rearnative;
+package io.github.starrear;
 
 import android.content.Context;
 import android.content.res.AssetManager;
@@ -55,7 +55,7 @@ public final class Live2dSceneRenderer implements SceneRenderer {
     private static final String TAG = "RearNativeL2D";
     private static final java.util.concurrent.ExecutorService CATALOG_EXECUTOR =
             java.util.concurrent.Executors.newSingleThreadExecutor();
-    private static final String MODULE_PKG = "io.github.rearnative";
+    private static final String MODULE_PKG = "io.github.starrear";
     private static final int CAMERA_CUTOUT_PX = 296;
     private static final float CAMERA_CUTOUT_FRACTION = CAMERA_CUTOUT_PX / 904f;
     private static final int PRIORITY_IDLE = 1;
@@ -68,13 +68,17 @@ public final class Live2dSceneRenderer implements SceneRenderer {
     private int snapshotConfigVersion = -1;
     private int snapshotReloadToken = -1;
     private DisplayStateHub.RenderMode snapshotMode;
-    private final PocSceneRenderer fallback = new PocSceneRenderer();
     private final BackgroundMediaRenderer bgMedia;
     private final MusicBackdropRenderer musicBackdrop;
     private final OverlayBadgeRenderer badgeRenderer = new OverlayBadgeRenderer();
     private final VoicePlayer voicePlayer = new VoicePlayer();
     private final AudioSpectrumTracker audioSpectrum;
     private volatile boolean useFallback = false;
+    private String loadErrorMessage = "";
+    private int errorTexId = 0;
+    private boolean errorTexDirty = false;
+    private int retryCount = 0;
+    private double lastRetrySec = -1.0;
 
     private AssetManager moduleAssets;
     private CharacterPack pack;
@@ -158,6 +162,10 @@ public final class Live2dSceneRenderer implements SceneRenderer {
     @Override
     public void onSurfaceCreated() {
         useFallback = false;
+        loadErrorMessage = "";
+        retryCount = 0;
+        lastRetrySec = -1.0;
+        releaseErrorTexture();
         lastTimeSec = -1.0;
         lastAutoActionSec = -1.0;
         firstFrameLogged = false;
@@ -177,10 +185,9 @@ public final class Live2dSceneRenderer implements SceneRenderer {
             RearConfig cfg = DisplayStateHub.getConfig();
             loadCharacterIntoGl(cfg.activeCharacter, cfg);
         } catch (Throwable t) {
-            Log.e(TAG, "Failed to initialize Live2D scene, falling back to POC", t);
+            Log.e(TAG, "Failed to initialize Live2D scene", t);
             releaseNativeResources();
-            useFallback = true;
-            fallback.onSurfaceCreated();
+            enterErrorState(t);
         }
     }
 
@@ -192,7 +199,7 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         viewWidth = nextW;
         viewHeight = nextH;
         if (useFallback) {
-            fallback.onSurfaceChanged(width, height);
+            errorTexDirty = true;
             return;
         }
         if (sizeChanged) {
@@ -236,8 +243,15 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         }
 
         if (useFallback || l2dModel == null) {
-            fallback.onDrawFrame(timeSeconds, mode);
-            return;
+            if (retryCount < 3 && (lastRetrySec < 0.0 || (timeSeconds - lastRetrySec) >= 3.0)) {
+                lastRetrySec = timeSeconds;
+                retryCount++;
+                hotSwapCharacter(cfg);
+            }
+            if (useFallback || l2dModel == null) {
+                drawErrorFrame();
+                return;
+            }
         }
 
         boolean resumedFromPause = lastTimeSec >= 0.0 && (timeSeconds - lastTimeSec) > 0.35;
@@ -490,7 +504,6 @@ public final class Live2dSceneRenderer implements SceneRenderer {
     @Override
     public void onTouch(float normalizedX, float normalizedY, int actionMasked, int width, int height, long eventTime) {
         if (useFallback) {
-            fallback.onTouch(normalizedX, normalizedY, actionMasked, width, height, eventTime);
             return;
         }
         float x = Math.max(0f, Math.min(1f, normalizedX));
@@ -599,7 +612,7 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         bgMedia.release();
         releaseSecondCharacter();
         releaseNativeResources();
-        fallback.onRelease();
+        releaseErrorTexture();
     }
 
     private static String pickAllInteractionAction(CharacterPack p, int seq) {
@@ -707,26 +720,97 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         return count;
     }
 
+    private void enterErrorState(Throwable t) {
+        useFallback = true;
+        String cls = (t != null) ? t.getClass().getSimpleName() : "Error";
+        String msg = (t != null && t.getMessage() != null) ? t.getMessage() : "";
+        if (msg.length() > 140) msg = msg.substring(0, 140) + "...";
+        loadErrorMessage = "RearNative 加载失败\n" + cls + (msg.isEmpty() ? "" : (": " + msg));
+        errorTexDirty = true;
+    }
+
+    private void releaseErrorTexture() {
+        if (errorTexId != 0) {
+            GLES20.glDeleteTextures(1, new int[]{errorTexId}, 0);
+            errorTexId = 0;
+        }
+        errorTexDirty = false;
+    }
+
+    private void drawErrorFrame() {
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
+        GLES20.glViewport(0, 0, viewWidth, viewHeight);
+        GLES20.glClearColor(0.06f, 0.07f, 0.11f, 1f);
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+        if (errorTexDirty || errorTexId == 0) {
+            uploadErrorTexture();
+        }
+        if (errorTexId != 0) {
+            musicBackdrop.drawTextureQuad(errorTexId, 1f, 1f, -1f, false);
+        }
+    }
+
+    private void uploadErrorTexture() {
+        errorTexDirty = false;
+        int w = Math.max(256, viewWidth);
+        int h = Math.max(160, viewHeight);
+        Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        try {
+            android.graphics.Canvas c = new android.graphics.Canvas(bmp);
+            c.drawColor(Color.rgb(16, 18, 28));
+            android.text.TextPaint tp = new android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            tp.setColor(Color.rgb(255, 196, 196));
+            tp.setTextSize(Math.max(20f, h * 0.052f));
+            int padLeft = Math.round(w * (CAMERA_CUTOUT_FRACTION + 0.04f));
+            int padRight = Math.round(w * 0.04f);
+            int textW = Math.max(120, w - padLeft - padRight);
+            android.text.StaticLayout layout = android.text.StaticLayout.Builder
+                    .obtain(loadErrorMessage, 0, loadErrorMessage.length(), tp, textW)
+                    .setAlignment(android.text.Layout.Alignment.ALIGN_CENTER)
+                    .setLineSpacing(6f, 1.15f)
+                    .build();
+            c.save();
+            c.translate(padLeft, Math.max(24f, (h - layout.getHeight()) * 0.5f));
+            layout.draw(c);
+            c.restore();
+
+            if (errorTexId == 0) {
+                int[] ids = new int[1];
+                GLES20.glGenTextures(1, ids, 0);
+                errorTexId = ids[0];
+            }
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, errorTexId);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
+        } catch (Throwable ignored) {
+        } finally {
+            bmp.recycle();
+        }
+    }
+
     private void hotSwapCharacter(RearConfig cfg) {
         long t0 = System.nanoTime();
-        boolean wasFallback = useFallback;
         releaseNativeResources();
         resetTransitionState();
         try {
+            ensureFrameworkStarted();
             loadCharacterIntoGl(cfg.activeCharacter, cfg);
             useFallback = false;
+            loadErrorMessage = "";
+            retryCount = 0;
+            releaseErrorTexture();
             firstFrameLogged = false;
             long ms = (System.nanoTime() - t0) / 1_000_000L;
             Log.i(TAG, "Hot-swapped character -> " + pack.id + " in " + ms + "ms");
         } catch (Throwable t) {
             Log.e(TAG, "Hot-swap failed for " + cfg.activeCharacter, t);
             releaseNativeResources();
-            useFallback = true;
             loadedCharacterId = cfg.activeCharacter;
-            if (!wasFallback) {
-                fallback.onSurfaceCreated();
-                fallback.onSurfaceChanged(viewWidth, viewHeight);
-            }
+            enterErrorState(t);
         }
     }
 

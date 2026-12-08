@@ -1,11 +1,14 @@
-package io.github.rearnative;
+package io.github.starrear;
 
 import android.content.Context;
+import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -277,11 +280,71 @@ public final class CharacterPack {
 
     public static CharacterPack loadById(Context context, String id) throws Exception {
         String safeId = (id == null || id.trim().isEmpty()) ? DEFAULT_CHARACTER_ID : id.trim();
+        ensureCharacterFromProvider(context, safeId);
         File charDir = new File(getCharactersDir(context), safeId);
         if (!new File(charDir, MANIFEST_FILE).isFile() && !DEFAULT_CHARACTER_ID.equals(safeId)) {
+            ensureCharacterFromProvider(context, DEFAULT_CHARACTER_ID);
             charDir = new File(getCharactersDir(context), DEFAULT_CHARACTER_ID);
         }
         return loadFromDir(charDir);
+    }
+
+    private static boolean isHostProcess(Context context) {
+        return context != null && !"io.github.starrear".equals(context.getPackageName());
+    }
+
+    public static void ensureCharacterFromProvider(Context context, String characterId) {
+        if (!isHostProcess(context) || characterId == null || characterId.isEmpty()) return;
+        try {
+            Bundle resp = context.getContentResolver().call(
+                    RearConfigProvider.URI,
+                    RearConfigProvider.METHOD_LIST_CHARACTER_FILES,
+                    characterId,
+                    null);
+            if (resp == null) return;
+            ArrayList<String> paths = resp.getStringArrayList(RearConfigProvider.EXTRA_FILE_PATHS);
+            long[] sizes = resp.getLongArray(RearConfigProvider.EXTRA_FILE_SIZES);
+            if (paths == null || paths.isEmpty()) return;
+            File rootDir = getRootDir(context);
+            for (int i = 0; i < paths.size(); i++) {
+                String rel = paths.get(i);
+                long expectedSize = (sizes != null && i < sizes.length) ? sizes[i] : -1L;
+                File local = new File(rootDir, rel);
+                if (local.isFile() && (expectedSize < 0L || local.length() == expectedSize)) {
+                    continue;
+                }
+                ensureAssetFileFromProvider(context, rel);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public static File ensureAssetFileFromProvider(Context context, String relativePath) {
+        File local = new File(getRootDir(context), relativePath);
+        if (!isHostProcess(context)) return local;
+        try (ParcelFileDescriptor pfd = context.getContentResolver().openFileDescriptor(
+                RearConfigProvider.assetUri(relativePath), "r")) {
+            if (pfd == null) return local;
+            File parent = local.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            File tmp = new File(parent, local.getName() + ".tmp");
+            try (FileInputStream in = new FileInputStream(pfd.getFileDescriptor());
+                 FileOutputStream out = new FileOutputStream(tmp)) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                }
+            }
+            if (!tmp.renameTo(local)) {
+                //noinspection ResultOfMethodCallIgnored
+                local.delete();
+                if (!tmp.renameTo(local)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.delete();
+                }
+            }
+        } catch (Throwable ignored) {}
+        return local;
     }
 
     public static CharacterPack loadFromDir(File charDir) throws Exception {

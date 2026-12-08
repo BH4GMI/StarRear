@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">RearNative</string>
-    <string name="xposed_description">Native OpenGL ES 2.0 Live2D renderer for Xiaomi rear screen (zero WebView, multi-costume hot-swap, low-power AOD)</string>
-    <string name="music_service_label">RearNative Music &amp; Lyrics Service</string>
+    <string name="app_name">StarRear</string>
+    <string name="xposed_description">Native OpenGL ES 2.0 Live2D renderer for Xiaomi rear screen (zero WebView, zero Root, multi-costume hot-swap, low-power AOD)</string>
+    <string name="music_service_label">StarRear Music &amp; Lyrics Service</string>
 </resources>

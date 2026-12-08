@@ -1,4 +1,4 @@
-package io.github.rearnative;
+package io.github.starrear;
 
 import android.content.Context;
 import android.graphics.Bitmap;
@@ -515,6 +515,9 @@ final class BackgroundMediaRenderer {
         try {
             if (storyFileName != null && !storyFileName.isEmpty()) {
                 File f = new File(CharacterPack.getBackgroundsDir(context), storyFileName);
+                if (!f.isFile()) {
+                    f = CharacterPack.ensureAssetFileFromProvider(context, "backgrounds/" + storyFileName);
+                }
                 if (f.isFile()) {
                     bmp = decodeDownsampled(f.getAbsolutePath(), 1024);
                 }

@@ -35,7 +35,7 @@
         </activity>
         <provider
             android:name=".RearConfigProvider"
-            android:authorities="io.github.rearnative.config"
+            android:authorities="io.github.starrear.config"
             android:exported="true"
             android:directBootAware="false" />
         <service

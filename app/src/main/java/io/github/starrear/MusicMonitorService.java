@@ -1,4 +1,4 @@
-package io.github.rearnative;
+package io.github.starrear;
 
 import android.app.Notification;
 import android.content.ComponentName;
@@ -94,6 +94,7 @@ public final class MusicMonitorService extends NotificationListenerService {
     private static final long STOP_GRACE_MS = 2000L;
 
     private final ExecutorService netExec = Executors.newSingleThreadExecutor();
+    private final ExecutorService coverExec = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private MediaController lyricController;
     private PlaybackState lyricPlaybackState;
@@ -261,6 +262,7 @@ public final class MusicMonitorService extends NotificationListenerService {
             if (msm != null) msm.removeOnActiveSessionsChangedListener(sessionsListener);
         } catch (Throwable ignored) {}
         netExec.shutdownNow();
+        coverExec.shutdownNow();
         super.onDestroy();
     }
 
@@ -455,7 +457,7 @@ public final class MusicMonitorService extends NotificationListenerService {
             final Bitmap artSnapshot = art.isRecycled() ? null : art.copy(art.getConfig() != null ? art.getConfig() : Bitmap.Config.ARGB_8888, false);
             if (artSnapshot != null) {
                 final String expectedKey = trackKey;
-                netExec.execute(() -> {
+                coverExec.execute(() -> {
                     boolean ok = false;
                     try {
                         ok = saveCoverBitmap(artSnapshot);

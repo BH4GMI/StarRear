@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">RearNative 背屏桌宠</string>
-    <string name="xposed_description">原生 OpenGL ES 接管小米背屏 Live2D 渲染（零 WebView、多服装热切换、低功耗 AOD）</string>
-    <string name="music_service_label">RearNative 音乐壁纸与歌词服务</string>
+    <string name="app_name">星羽背屏</string>
+    <string name="xposed_description">原生 OpenGL ES 接管小米背屏 Live2D 渲染（零 WebView、零 Root、多服装热切换、低功耗 AOD）</string>
+    <string name="music_service_label">星羽背屏 音乐壁纸与歌词服务</string>
 </resources>

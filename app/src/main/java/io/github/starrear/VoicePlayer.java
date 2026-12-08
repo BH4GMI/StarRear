@@ -1,4 +1,4 @@
-package io.github.rearnative;
+package io.github.starrear;
 
 import android.content.Context;
 import android.media.AudioAttributes;
@@ -33,6 +33,9 @@ final class VoicePlayer {
     void play(Context context, String voiceFileName, int slot) {
         if (context == null || voiceFileName == null || voiceFileName.isEmpty()) return;
         File file = new File(CharacterPack.getVoicesDir(context), voiceFileName);
+        if (!file.isFile()) {
+            file = CharacterPack.ensureAssetFileFromProvider(context, "voices/" + voiceFileName);
+        }
         if (!file.isFile()) return;
         synchronized (lock) {
             releaseLocked();

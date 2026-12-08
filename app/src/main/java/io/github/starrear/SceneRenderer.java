@@ -1,4 +1,4 @@
-package io.github.rearnative;
+package io.github.starrear;
 
 /**
  * Pluggable native scene contract.

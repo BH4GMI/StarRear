@@ -1,4 +1,4 @@
-package io.github.rearnative;
+package io.github.starrear;
 
 import android.content.Context;
 import android.graphics.SurfaceTexture;
@@ -33,7 +33,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class RearGlTextureView extends TextureView
         implements TextureView.SurfaceTextureListener, DisplayStateHub.Listener {
-    private static final String TAG = "RearNative";
+    private static final String TAG = "星羽背屏";
+    private static final int MAX_SURFACE_RECOVERY_ATTEMPTS = 6;
+    private static final long PREDECESSOR_JOIN_TIMEOUT_MS = 3000L;
     private static final ExecutorService STATUS_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final AtomicBoolean STATUS_IN_FLIGHT = new AtomicBoolean();
 
@@ -367,7 +369,12 @@ public final class RearGlTextureView extends TextureView
             boolean rendererInitialized = false;
             try {
                 if (predecessor != null) {
-                    predecessor.join();
+                    predecessor.join(PREDECESSOR_JOIN_TIMEOUT_MS);
+                    if (predecessor.isAlive()) {
+                        Log.w(TAG, "Previous render thread did not exit within "
+                                + PREDECESSOR_JOIN_TIMEOUT_MS + "ms; aborting start");
+                        return;
+                    }
                     predecessor = null;
                 }
                 if (!running || released) return;
@@ -380,6 +387,7 @@ public final class RearGlTextureView extends TextureView
                 long startNs = System.nanoTime();
                 long statWindowStartNs = startNs;
                 long lastDisplaySyncNs = startNs;
+                long lastDrawErrorLogNs = 0L;
                 int statFrames = 0;
                 int statMirrorFrames = 0;
                 boolean mainFrameSubmitted = false;
@@ -444,7 +452,15 @@ public final class RearGlTextureView extends TextureView
                             renderer.onSurfaceChanged(w, h);
                         }
                         long drawStartNs = measure ? System.nanoTime() : 0L;
-                        renderer.onDrawFrame(timeSec, mode);
+                        try {
+                            renderer.onDrawFrame(timeSec, mode);
+                        } catch (Throwable drawErr) {
+                            long errNow = System.nanoTime();
+                            if (errNow - lastDrawErrorLogNs >= 5_000_000_000L) {
+                                lastDrawErrorLogNs = errNow;
+                                Log.e(TAG, "Frame draw failed (isolated)", drawErr);
+                            }
+                        }
                         long swapStartNs = measure ? System.nanoTime() : 0L;
                         if (!EGL14.eglSwapBuffers(eglDisplay, eglSurface)) {
                             throw new IllegalStateException("Rear EGL swap failed: 0x"
@@ -469,7 +485,15 @@ public final class RearGlTextureView extends TextureView
                                 DisplayStateHub.RenderMode mirrorMode =
                                         (mode == DisplayStateHub.RenderMode.PAUSED) ? DisplayStateHub.RenderMode.ACTIVE : mode;
                                 long drawStartNs = measure ? System.nanoTime() : 0L;
-                                renderer.onDrawFrame(timeSec, mirrorMode);
+                                try {
+                                    renderer.onDrawFrame(timeSec, mirrorMode);
+                                } catch (Throwable drawErr) {
+                                    long errNow = System.nanoTime();
+                                    if (errNow - lastDrawErrorLogNs >= 5_000_000_000L) {
+                                        lastDrawErrorLogNs = errNow;
+                                        Log.e(TAG, "Mirror frame draw failed (isolated)", drawErr);
+                                    }
+                                }
                                 long swapStartNs = measure ? System.nanoTime() : 0L;
                                 if (EGL14.eglSwapBuffers(eglDisplay, mirrorEglSurface)) {
                                     if (measure) mirrorTimings.record(drawStartNs, swapStartNs);
@@ -579,16 +603,22 @@ public final class RearGlTextureView extends TextureView
                     }
                 }
                 if (running && !released) {
-                    long backoffMs = Math.min(3000L, 350L << Math.min(3, surfaceRecoveryAttempts));
-                    postDelayed(() -> {
-                        synchronized (lock) {
-                            if (renderThread != this || released || !attached
-                                    || !isAvailable() || getSurfaceTexture() != surfaceTexture) return;
-                            surfaceRecoveryAttempts++;
-                            Log.w(TAG, "Recreating EGL for existing rear surface, attempt " + surfaceRecoveryAttempts);
-                            startThread(surfaceTexture, getWidth(), getHeight());
-                        }
-                    }, backoffMs);
+                    if (surfaceRecoveryAttempts >= MAX_SURFACE_RECOVERY_ATTEMPTS) {
+                        Log.e(TAG, "EGL recovery limit reached (" + MAX_SURFACE_RECOVERY_ATTEMPTS
+                                + "), stopping further retries");
+                    } else {
+                        long backoffMs = Math.min(3000L, 350L << Math.min(3, surfaceRecoveryAttempts));
+                        postDelayed(() -> {
+                            synchronized (lock) {
+                                if (renderThread != this || released || !attached
+                                        || !isAvailable() || getSurfaceTexture() != surfaceTexture) return;
+                                surfaceRecoveryAttempts++;
+                                Log.w(TAG, "Recreating EGL for existing rear surface, attempt "
+                                        + surfaceRecoveryAttempts + "/" + MAX_SURFACE_RECOVERY_ATTEMPTS);
+                                startThread(surfaceTexture, getWidth(), getHeight());
+                            }
+                        }, backoffMs);
+                    }
                 }
             }
         }
@@ -713,6 +743,10 @@ public final class RearGlTextureView extends TextureView
             currentEglSurface = EGL14.EGL_NO_SURFACE;
             eglContext = EGL14.EGL_NO_CONTEXT;
             eglDisplay = EGL14.EGL_NO_DISPLAY;
+            if (boundMirrorSurface != null) {
+                try { boundMirrorSurface.release(); } catch (Throwable ignored) {}
+                boundMirrorSurface = null;
+            }
         }
     }
 }

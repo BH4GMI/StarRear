@@ -24,10 +24,10 @@ try {
     New-Item -ItemType Directory -Force -Path 'dist' | Out-Null
     if ($Release) {
         $srcApk = 'app\build\outputs\apk\release\app-release.apk'
-        $dstApk = 'dist\RearNative-0.4.0-release.apk'
+        $dstApk = 'dist\StarRear-0.4.0-release.apk'
     } else {
         $srcApk = 'app\build\outputs\apk\debug\app-debug.apk'
-        $dstApk = 'dist\RearNative-0.4.0.apk'
+        $dstApk = 'dist\StarRear-0.4.0.apk'
     }
     Copy-Item -LiteralPath $srcApk -Destination $dstApk -Force
     Get-FileHash -Algorithm SHA256 -LiteralPath $dstApk

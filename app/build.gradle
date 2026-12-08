@@ -7,11 +7,11 @@ if (keystorePropsFile.isFile()) {
 }
 
 android {
-    namespace 'io.github.rearnative'
+    namespace 'io.github.starrear'
     compileSdk 36
     buildToolsVersion '36.1.0'
     defaultConfig {
-        applicationId 'io.github.rearnative'
+        applicationId 'io.github.starrear'
         minSdk 35
         targetSdk 35
         versionCode 4
