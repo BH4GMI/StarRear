@@ -351,6 +351,29 @@ public final class SettingsActivity extends Activity {
         previewCard.setMirrorActive(true);
         handler.removeCallbacks(pollRunnable);
         handler.postDelayed(pollRunnable, 400L);
+        handler.postDelayed(this::maybeShowFirstRunImportGuide, 600L);
+    }
+
+    private boolean firstRunGuideShown = false;
+
+    /** Shows an import guide when no character pack is installed yet (first install / data cleared). */
+    private void maybeShowFirstRunImportGuide() {
+        if (firstRunGuideShown || isFinishing() || isDestroyed()) return;
+        if (!CharacterPack.listAvailable(this).isEmpty()) return;
+        firstRunGuideShown = true;
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("欢迎使用 RearNative")
+                .setMessage("尚未检测到角色资源包。\n\n"
+                        + "1. 准备资源包 ZIP（如 RearNative-AssetPack-Full.zip，或单个角色 ZIP）\n"
+                        + "2. 点击下方「选择资源包」并选中该 ZIP\n"
+                        + "3. 导入完成后会自动通过 Root 同步到背屏宿主\n\n"
+                        + "存放位置：\n"
+                        + "· 本应用：files/rear-native/{characters,voices,backgrounds}\n"
+                        + "· 背屏宿主：/data/user/0/com.xiaomi.subscreencenter/files/rear-native/\n\n"
+                        + "之后也可在「角色」页随时导入更多资源包。")
+                .setPositiveButton("选择资源包", (d, w) -> launchMediaPicker("application/zip", REQ_PICK_CHAR_ZIP))
+                .setNegativeButton("稍后", null)
+                .show();
     }
 
     @Override
