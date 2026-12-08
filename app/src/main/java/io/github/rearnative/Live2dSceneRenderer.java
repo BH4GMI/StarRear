@@ -1,0 +1,1328 @@
+package io.github.rearnative;
+
+import android.content.Context;
+import android.content.res.AssetManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.opengl.GLES20;
+import android.opengl.GLUtils;
+import android.util.Log;
+import android.view.MotionEvent;
+
+import com.live2d.sdk.cubism.core.ICubismLogger;
+import com.live2d.sdk.cubism.framework.CubismDefaultParameterId;
+import com.live2d.sdk.cubism.framework.CubismFramework;
+import com.live2d.sdk.cubism.framework.CubismFrameworkConfig;
+import com.live2d.sdk.cubism.framework.ICubismLoadFileFunction;
+import com.live2d.sdk.cubism.framework.effect.CubismLook;
+import com.live2d.sdk.cubism.framework.id.CubismIdManager;
+import com.live2d.sdk.cubism.framework.math.CubismMatrix44;
+import com.live2d.sdk.cubism.framework.math.CubismModelMatrix;
+import com.live2d.sdk.cubism.framework.model.CubismModel;
+import com.live2d.sdk.cubism.framework.model.CubismUserModel;
+import com.live2d.sdk.cubism.framework.motion.CubismExpressionMotion;
+import com.live2d.sdk.cubism.framework.motion.CubismExpressionUpdater;
+import com.live2d.sdk.cubism.framework.motion.CubismMotion;
+import com.live2d.sdk.cubism.framework.physics.CubismPhysics;
+import com.live2d.sdk.cubism.framework.rendering.CubismRenderer;
+import com.live2d.sdk.cubism.framework.rendering.android.CubismRendererAndroid;
+import com.live2d.sdk.cubism.framework.rendering.android.CubismShaderAndroid;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Native OpenGL ES 2.0 Live2D renderer for MIUI rear screen.
+ * - Zero Chromium/WebView overhead.
+ * - Offline-baked motions (device-baked priority over packaged motions).
+ * - Live hot-swap, background color, framing, interaction switches, and timed idle actions.
+ */
+public final class Live2dSceneRenderer implements SceneRenderer {
+    private static final String TAG = "RearNativeL2D";
+    private static final String MODULE_PKG = "io.github.rearnative";
+    private static final int CAMERA_CUTOUT_PX = 296;
+    private static final float CAMERA_CUTOUT_FRACTION = CAMERA_CUTOUT_PX / 904f;
+    private static final int PRIORITY_IDLE = 1;
+    private static final int PRIORITY_NORMAL = 2;
+    private static final int PRIORITY_FORCE = 3;
+
+    private final Context context;
+    private final CharacterSnapshot characterSnapshot = new CharacterSnapshot();
+    private boolean mirrorPass;
+    private int snapshotConfigVersion = -1;
+    private int snapshotReloadToken = -1;
+    private DisplayStateHub.RenderMode snapshotMode;
+    private final PocSceneRenderer fallback = new PocSceneRenderer();
+    private final BackgroundMediaRenderer bgMedia;
+    private final MusicBackdropRenderer musicBackdrop;
+    private final OverlayBadgeRenderer badgeRenderer = new OverlayBadgeRenderer();
+    private final VoicePlayer voicePlayer = new VoicePlayer();
+    private final AudioSpectrumTracker audioSpectrum;
+    private volatile boolean useFallback = false;
+
+    private AssetManager moduleAssets;
+    private CharacterPack pack;
+    private RearLive2dModel l2dModel;
+    private final int[] glTextures = new int[16];
+    private int glTextureCount = 0;
+
+    // Optional second character slot for Duo mode (null / zero overhead when duoEnabled=false)
+    private CharacterPack pack2;
+    private RearLive2dModel l2dModel2;
+    private final int[] glTextures2 = new int[16];
+    private int glTextureCount2 = 0;
+    private String loadedSecondCharId = "";
+    private float appliedScaleMul2 = 1.0f;
+    private float appliedOffsetX2 = -0.55f;
+    private float appliedOffsetY2 = 0.0f;
+    private int interactionIndex2 = 0;
+    private volatile String pendingAction2 = null;
+    private volatile String pendingVoiceFile = null;
+    private volatile int pendingVoiceSlot = 0;
+
+    private String loadedCharacterId = "";
+    private int appliedReloadToken = -1;
+    private float appliedScaleMul = 1.0f;
+    private float appliedOffsetXDelta = 0.0f;
+    private float appliedOffsetYDelta = 0.0f;
+
+    private final CubismMatrix44 projection = CubismMatrix44.create();
+    private final CubismMatrix44 mvp = CubismMatrix44.create();
+
+    private int viewWidth = 904;
+    private int viewHeight = 572;
+    private boolean projectionDirty = true;
+    private double lastTimeSec = -1.0;
+    private double lastAutoActionSec = -1.0;
+    private double lastVoiceActiveSec = -1.0;
+    private boolean musicWasPlayingBeforeVoice = false;
+    private boolean firstFrameLogged = false;
+    private int interactionIndex = 0;
+    private int appliedEventToken = DisplayStateHub.getEventActionToken();
+    private int lastHourlyTriggeredHour = -1;
+    private long lastHourlyMinuteBucket = -1L;
+    private final RearTouchGesture touchGesture = new RearTouchGesture();
+    private final java.util.concurrent.atomic.AtomicReference<RearTouchGesture.Position> pendingTap =
+            new java.util.concurrent.atomic.AtomicReference<>();
+    private volatile String pendingAction = null;
+
+    // Smooth transition state (AOD/PAUSED/baked <-> ACTIVE live rendering)
+    private DisplayStateHub.RenderMode lastMode = null;
+    private float currentBrightness = 1.0f;
+    private float startBrightness = 1.0f;
+    private float targetBrightness = 1.0f;
+    private float currentBgScale = 1.0f;
+    private float startBgScale = 1.0f;
+    private float targetBgScale = 1.0f;
+    private float brightAnimElapsed = 1.0f;
+    private float brightAnimDuration = 0.0f;
+    private float currentPhysicsWeight = 0.0f;
+    private float startPhysicsWeight = 0.0f;
+    private float targetPhysicsWeight = 0.0f;
+    private float physicsAnimElapsed = 1.0f;
+    private float physicsAnimDuration = 0.0f;
+
+    public Live2dSceneRenderer(Context context) {
+        this.context = context.getApplicationContext() != null
+                ? context.getApplicationContext()
+                : context;
+        this.bgMedia = new BackgroundMediaRenderer(this.context);
+        this.musicBackdrop = new MusicBackdropRenderer(this.context);
+        this.audioSpectrum = new AudioSpectrumTracker();
+    }
+
+    @Override
+    public void onSurfaceCreated() {
+        useFallback = false;
+        lastTimeSec = -1.0;
+        lastAutoActionSec = -1.0;
+        firstFrameLogged = false;
+        loadedCharacterId = "";
+        appliedReloadToken = DisplayStateHub.getReloadToken();
+        resetTransitionState();
+        characterSnapshot.invalidate();
+
+        try {
+            ensureFrameworkStarted();
+            CubismShaderAndroid.deleteInstance();
+            while (GLES20.glGetError() != GLES20.GL_NO_ERROR) {
+                // Drain stale GL errors across context switches
+            }
+            scanAndReportCharacters();
+
+            RearConfig cfg = DisplayStateHub.getConfig();
+            loadCharacterIntoGl(cfg.activeCharacter, cfg);
+        } catch (Throwable t) {
+            Log.e(TAG, "Failed to initialize Live2D scene, falling back to POC", t);
+            releaseNativeResources();
+            useFallback = true;
+            fallback.onSurfaceCreated();
+        }
+    }
+
+    @Override
+    public void onSurfaceChanged(int width, int height) {
+        int nextW = Math.max(1, width);
+        int nextH = Math.max(1, height);
+        boolean sizeChanged = (nextW != viewWidth || nextH != viewHeight || projectionDirty);
+        viewWidth = nextW;
+        viewHeight = nextH;
+        if (useFallback) {
+            fallback.onSurfaceChanged(width, height);
+            return;
+        }
+        if (sizeChanged) {
+            updateProjection(viewWidth, viewHeight, cutoutWidth());
+            projectionDirty = false;
+        }
+        if (l2dModel != null) {
+            l2dModel.setRenderTargetSize(viewWidth, viewHeight);
+        }
+        if (l2dModel2 != null) {
+            l2dModel2.setRenderTargetSize(viewWidth, viewHeight);
+        }
+    }
+
+    @Override
+    public void setMirrorPass(boolean mirror) {
+        mirrorPass = mirror;
+    }
+
+    @Override
+    public void onDrawFrame(double timeSeconds, DisplayStateHub.RenderMode mode) {
+        RearConfig cfg = DisplayStateHub.getConfig();
+        int reloadToken = DisplayStateHub.getReloadToken();
+
+        if (!cfg.activeCharacter.equals(loadedCharacterId) || reloadToken != appliedReloadToken) {
+            appliedReloadToken = reloadToken;
+            hotSwapCharacter(cfg);
+        } else if (!useFallback && l2dModel != null
+                && (Float.compare(cfg.scaleMultiplier, appliedScaleMul) != 0
+                || Float.compare(cfg.offsetXDelta, appliedOffsetXDelta) != 0
+                || Float.compare(cfg.offsetYDelta, appliedOffsetYDelta) != 0)) {
+            l2dModel.applyFraming(cfg.scaleMultiplier, cfg.offsetXDelta, cfg.offsetYDelta);
+            appliedScaleMul = cfg.scaleMultiplier;
+            appliedOffsetXDelta = cfg.offsetXDelta;
+            appliedOffsetYDelta = cfg.offsetYDelta;
+        }
+
+        // Sync optional second character for Duo mode
+        if (!useFallback) {
+            syncSecondCharacter(cfg);
+        }
+
+        if (useFallback || l2dModel == null) {
+            fallback.onDrawFrame(timeSeconds, mode);
+            return;
+        }
+
+        boolean resumedFromPause = lastTimeSec >= 0.0 && (timeSeconds - lastTimeSec) > 0.35;
+        float dt;
+        if (lastTimeSec < 0.0 || resumedFromPause) {
+            dt = 1.0f / 60.0f;
+            if (lastTimeSec < 0.0) {
+                lastAutoActionSec = timeSeconds;
+            }
+        } else {
+            dt = (float) (timeSeconds - lastTimeSec);
+            if (dt < 0.001f) dt = 0.001f;
+            if (dt > 0.1f) dt = 0.1f;
+        }
+        lastTimeSec = timeSeconds;
+
+        updateModeTransitions(mode, cfg, resumedFromPause, dt);
+
+        // External event trigger (e.g. power connected easter egg)
+        int eventTok = DisplayStateHub.getEventActionToken();
+        if (eventTok != appliedEventToken) {
+            appliedEventToken = eventTok;
+            if (pack != null && !pack.interactionActions.isEmpty()) {
+                pendingAction = pack.interactionActions.get(interactionIndex % pack.interactionActions.size());
+                interactionIndex++;
+                lastAutoActionSec = timeSeconds;
+                if (cfg.voiceEnabled && !pack.chargingVoice.isEmpty()) {
+                    pendingVoiceFile = pack.chargingVoice;
+                }
+            }
+        }
+
+        // Hourly chime easter egg (minute-bucket cached: zero per-frame Calendar GC)
+        if (cfg.hourlyActionEnabled
+                && pack != null && !pack.interactionActions.isEmpty()
+                && (mode == DisplayStateHub.RenderMode.ACTIVE || mode == DisplayStateHub.RenderMode.IDLE)) {
+            long minBucket = System.currentTimeMillis() / 60000L;
+            if (minBucket != lastHourlyMinuteBucket) {
+                lastHourlyMinuteBucket = minBucket;
+                Calendar cal = Calendar.getInstance();
+                int hour = cal.get(Calendar.HOUR_OF_DAY);
+                int minute = cal.get(Calendar.MINUTE);
+                if (minute == 0 && hour != lastHourlyTriggeredHour) {
+                    lastHourlyTriggeredHour = hour;
+                    if (pendingAction == null) {
+                        pendingAction = pack.interactionActions.get(interactionIndex % pack.interactionActions.size());
+                        interactionIndex++;
+                        lastAutoActionSec = timeSeconds;
+                    }
+                }
+            }
+        }
+
+        // Timed idle interaction while rear display is awake.
+        if (cfg.idleActionEnabled
+                && (mode == DisplayStateHub.RenderMode.ACTIVE || mode == DisplayStateHub.RenderMode.IDLE)
+                && pack != null && !pack.interactionActions.isEmpty()) {
+            if (lastAutoActionSec < 0.0) {
+                lastAutoActionSec = timeSeconds;
+            } else if ((timeSeconds - lastAutoActionSec) >= cfg.idleActionIntervalSec) {
+                lastAutoActionSec = timeSeconds;
+                if (pendingAction == null) {
+                    pendingAction = pack.interactionActions.get(interactionIndex % pack.interactionActions.size());
+                    interactionIndex++;
+                }
+            }
+        }
+
+        RearTouchGesture.Position tap = pendingTap.getAndSet(null);
+        if (tap != null && cfg.touchActionEnabled) queueTapAction(tap.x, cfg);
+        String action = pendingAction;
+        if (action != null) {
+            pendingAction = null;
+            l2dModel.triggerAction(action);
+        }
+        String action2 = pendingAction2;
+        if (action2 != null && l2dModel2 != null) {
+            pendingAction2 = null;
+            l2dModel2.triggerAction(action2);
+        }
+        String voiceFile = pendingVoiceFile;
+        if (voiceFile != null) {
+            int slot = pendingVoiceSlot;
+            pendingVoiceFile = null;
+            if (cfg.voiceEnabled && mode != DisplayStateHub.RenderMode.AOD) {
+                voicePlayer.play(context, voiceFile, slot);
+            }
+        }
+        RearTouchGesture.Position gaze = cfg.eyeFollowEnabled ? touchGesture.target() : null;
+        float gazeX = gaze == null ? 0f : Math.max(-1f, Math.min(1f,
+                (gaze.x - CAMERA_CUTOUT_FRACTION) / (1f - CAMERA_CUTOUT_FRACTION) * 2f - 1f));
+        float gazeY = gaze == null ? 0f : 1f - gaze.y * 2f;
+        l2dModel.setLookTarget(gazeX, gazeY, gaze != null, timeSeconds);
+        if (l2dModel2 != null) l2dModel2.setLookTarget(gazeX, gazeY, gaze != null, timeSeconds);
+
+        boolean voiceSpeaking = voicePlayer.isPlaying();
+        if (voiceSpeaking) {
+            lastVoiceActiveSec = timeSeconds;
+        }
+        boolean voiceCooldown = voiceSpeaking || (lastVoiceActiveSec >= 0.0 && (timeSeconds - lastVoiceActiveSec) < 0.65);
+        if (!voiceCooldown) {
+            musicWasPlayingBeforeVoice = audioSpectrum.isMusicActive();
+        }
+
+        boolean allowWave = (mode != DisplayStateHub.RenderMode.PAUSED);
+        // Only suppress false music-trigger if no external music was playing before voice started
+        boolean suppressWave = voiceCooldown && !musicWasPlayingBeforeVoice;
+        audioSpectrum.update(cfg.waveEnabled, allowWave, suppressWave, dt, timeSeconds);
+
+        float swayBlend = (cfg.waveEnabled && !suppressWave)
+                ? (audioSpectrum.getMusicBlend() * audioSpectrum.getSwayAmpFactor()) : 0f;
+        float swayPhase = audioSpectrum.getSwayPhase();
+        float bassEnergy = audioSpectrum.getBassEnergy();
+        float beatPulse = audioSpectrum.getBeatPulse();
+
+        float lipLevel = voicePlayer.sampleLipSync(dt);
+        int lipSlot = voicePlayer.getSpeakingSlot();
+        float lip1 = (lipSlot == 0) ? lipLevel : 0f;
+        float lip2 = (lipSlot == 1) ? lipLevel : 0f;
+
+        float physicsWeight = currentPhysicsWeight;
+        DisplayStateHub.MusicWallpaper wallpaper = DisplayStateHub.getMusicWallpaper();
+        boolean snapshotAllowed = !mirrorPass && (mode == DisplayStateHub.RenderMode.AOD
+                || mode == DisplayStateHub.RenderMode.IDLE)
+                && gaze == null && !l2dModel.isLookSettling()
+                && (l2dModel2 == null || !l2dModel2.isLookSettling())
+                && action == null && action2 == null && !voiceCooldown
+                && !wallpaper.active && !audioSpectrum.isMusicActive()
+                && !l2dModel.isPlayingInteraction()
+                && (l2dModel2 == null || !l2dModel2.isPlayingInteraction());
+        int configVersion = DisplayStateHub.getConfigVersion();
+        if (!mirrorPass && (!snapshotAllowed || snapshotConfigVersion != configVersion
+                || snapshotReloadToken != reloadToken || snapshotMode != mode)) {
+            characterSnapshot.invalidate();
+        }
+        boolean cached = snapshotAllowed && characterSnapshot.matches(viewWidth, viewHeight);
+        if (!cached) {
+            l2dModel.update(dt, physicsWeight, swayBlend, swayPhase, bassEnergy, beatPulse, lip1);
+            if (l2dModel2 != null) {
+                l2dModel2.update(dt, currentPhysicsWeight, swayBlend, swayPhase + 0.55f, bassEnergy, beatPulse, lip2);
+            }
+        }
+
+        boolean actPlaying = l2dModel.isPlayingInteraction()
+                || (l2dModel2 != null && l2dModel2.isPlayingInteraction());
+        DisplayStateHub.setActionPlaying(actPlaying);
+
+        // Clear full OLED surface including camera side with user-selected background color or custom media.
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
+        GLES20.glViewport(0, 0, viewWidth, viewHeight);
+        float bgScale = currentBgScale;
+        float r = (Color.red(cfg.bgColor) / 255.0f) * bgScale;
+        float g = (Color.green(cfg.bgColor) / 255.0f) * bgScale;
+        float b = (Color.blue(cfg.bgColor) / 255.0f) * bgScale;
+        GLES20.glClearColor(r, g, b, 1f);
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+
+        bgMedia.sync(cfg);
+        bgMedia.setPlaybackActive(mode == DisplayStateHub.RenderMode.ACTIVE
+                || mode == DisplayStateHub.RenderMode.IDLE);
+        boolean isAod = (mode == DisplayStateHub.RenderMode.AOD);
+        // AOD layered brightness: background & lyric/wave controlled by advanced AOD brightness settings
+        float charBright = isAod ? 1.0f : currentBrightness;
+        float lyricWaveBright = isAod ? cfg.aodLyricBrightness : currentBrightness;
+        boolean musicWallpaper = wallpaper.active;
+        if (musicWallpaper) {
+            musicBackdrop.drawBackdrop(cfg.bgColor, wallpaper, viewWidth, viewHeight, bgScale, (float) timeSeconds);
+        } else {
+            bgMedia.draw(viewWidth, viewHeight, bgScale);
+        }
+        if (cfg.waveEnabled && allowWave) {
+            float waveBlend = audioSpectrum.getMusicBlend() * (musicWallpaper ? 0.26f : 1f);
+            bgMedia.drawWave(cfg.waveColor, audioSpectrum.getBands(),
+                    audioSpectrum.getBassEnergy(), waveBlend, lyricWaveBright, viewWidth, viewHeight);
+        }
+        if (musicWallpaper) musicBackdrop.drawLyrics(wallpaper, viewWidth, viewHeight, lyricWaveBright);
+        if (projectionDirty) {
+            updateProjection(viewWidth, viewHeight, cutoutWidth());
+            projectionDirty = false;
+        }
+
+        if (cached) {
+            musicBackdrop.drawTextureQuad(characterSnapshot.texture(), charBright, 1f, -1f, true);
+        } else if (snapshotAllowed && characterSnapshot.begin(viewWidth, viewHeight)) {
+            boolean captured = false;
+            try {
+                drawCharacters(1f, 1f);
+                captured = true;
+            } finally {
+                characterSnapshot.end(captured);
+            }
+            snapshotConfigVersion = configVersion;
+            snapshotReloadToken = reloadToken;
+            snapshotMode = mode;
+            musicBackdrop.drawTextureQuad(characterSnapshot.texture(), charBright, 1f, -1f, true);
+        } else {
+            drawCharacters(charBright, 1f);
+        }
+
+        // Draw optional Name / Time HUD badges (no debug subtitle)
+        badgeRenderer.draw(cfg, pack != null ? pack.displayName : "", "",
+                viewWidth, viewHeight, lyricWaveBright, !musicWallpaper);
+
+        if (!firstFrameLogged) {
+            firstFrameLogged = true;
+            int glErr = GLES20.glGetError();
+            CubismModel cm = l2dModel.getModel();
+            CubismRendererAndroid cra = l2dModel.getAndroidRenderer();
+            float[] m = mvp.getArray();
+            Log.i(TAG, String.format(
+                    "First frame diag: char=%s baked=%s canvas=%.2fx%.2f drawables=%d drawn=%d culled=%d blend=%s mask=%s mvp=[%.3f,%.3f,tx=%.3f,ty=%.3f] glErr=0x%x",
+                    pack.id, pack.bakeInfo.exists, cm.getCanvasWidth(), cm.getCanvasHeight(),
+                    cm.getDrawableCount(), cra.getLastDrawnCount(), cra.getLastCulledCount(),
+                    cm.isBlendModeEnabled(), cm.isUsingMasking(),
+                    m[0], m[5], m[12], m[13], glErr));
+        }
+    }
+
+    private void drawCharacters(float brightness, float opacity) {
+        if (l2dModel2 != null) {
+            l2dModel2.getAndroidRenderer().setModelColor(brightness, brightness, brightness, opacity);
+            mvp.setMatrix(projection);
+            l2dModel2.draw(mvp);
+        }
+        l2dModel.getAndroidRenderer().setModelColor(brightness, brightness, brightness, opacity);
+        mvp.setMatrix(projection);
+        l2dModel.draw(mvp);
+    }
+
+    @Override
+    public void onTouch(float normalizedX, float normalizedY, int actionMasked, int width, int height, long eventTime) {
+        if (useFallback) {
+            fallback.onTouch(normalizedX, normalizedY, actionMasked, width, height, eventTime);
+            return;
+        }
+        float x = Math.max(0f, Math.min(1f, normalizedX));
+        float y = Math.max(0f, Math.min(1f, normalizedY));
+        if (actionMasked == MotionEvent.ACTION_DOWN) {
+            touchGesture.down(x, y, width, height, eventTime);
+        } else if (actionMasked == MotionEvent.ACTION_MOVE) {
+            touchGesture.move(x, y, eventTime);
+        } else if (actionMasked == MotionEvent.ACTION_UP) {
+            RearTouchGesture.Position tap = touchGesture.up(x, y, eventTime);
+            if (tap != null) pendingTap.set(tap);
+        } else if (actionMasked == MotionEvent.ACTION_CANCEL) {
+            touchGesture.cancel();
+        }
+    }
+
+    private void queueTapAction(float normalizedX, RearConfig cfg) {
+        Log.d(TAG, "Touch tap confirmed");
+        boolean hitSecond = false;
+        if (cfg.duoEnabled && pack2 != null && l2dModel2 != null) {
+            float aspect = (float) viewWidth / (float) Math.max(1, viewHeight);
+            float touchModelX = (normalizedX * 2.0f - 1.0f) * aspect - CAMERA_CUTOUT_FRACTION * aspect;
+            float x1 = (pack != null ? pack.offsetX : 0f) + cfg.offsetXDelta;
+            float x2 = pack2.offsetX + cfg.secondOffsetX;
+            hitSecond = Math.abs(touchModelX - x2) < Math.abs(touchModelX - x1);
+        }
+        if (hitSecond && pack2 != null) {
+            String act = pickAllInteractionAction(pack2, interactionIndex2);
+            if (act != null) {
+                interactionIndex2++;
+                pendingAction2 = act;
+            }
+            if (cfg.voiceEnabled && !pack2.voices.isEmpty() && shouldPlayVoiceForAction(act)) {
+                pendingVoiceSlot = 1;
+                pendingVoiceFile = pickVoiceFile(pack2, cfg, interactionIndex2);
+            }
+        } else if (pack != null) {
+            String act = pickAllInteractionAction(pack, interactionIndex);
+            if (act != null) {
+                interactionIndex++;
+                pendingAction = act;
+                lastAutoActionSec = lastTimeSec;
+            }
+            if (cfg.voiceEnabled && !pack.voices.isEmpty() && shouldPlayVoiceForAction(act)) {
+                pendingVoiceSlot = 0;
+                pendingVoiceFile = pickVoiceFile(pack, cfg, interactionIndex);
+            }
+        }
+    }
+
+    private static boolean shouldPlayVoiceForAction(String action) {
+        if (action == null || action.isEmpty()) return true;
+        String lower = action.toLowerCase(java.util.Locale.US);
+        // Mute angry, serious, and eyes-closed / contemplative / sad actions
+        return !lower.contains("angry")
+                && !lower.contains("serious")
+                && !lower.contains("sad")
+                && !lower.contains("cry")
+                && !lower.contains("wink")
+                && !lower.contains("shame")
+                && !lower.contains("thinking")
+                && !lower.contains("sigh")
+                && !lower.contains("sleep")
+                && !lower.contains("close")
+                && !lower.contains("kandou");
+    }
+
+    @Override
+    public void onRelease() {
+        audioSpectrum.release();
+        voicePlayer.stop();
+        badgeRenderer.release();
+        characterSnapshot.release();
+        musicBackdrop.release();
+        bgMedia.release();
+        releaseSecondCharacter();
+        releaseNativeResources();
+        fallback.onRelease();
+    }
+
+    private static String pickAllInteractionAction(CharacterPack p, int seq) {
+        if (p == null) return null;
+        List<String> pool = new ArrayList<>(p.interactionActions);
+        for (String group : p.motions.keySet()) {
+            if (group == null || group.isEmpty()) continue;
+            if (group.equals(p.idleGroup) || group.startsWith("idle")) continue;
+            if (!pool.contains(group)) {
+                pool.add(group);
+            }
+        }
+        if (pool.isEmpty()) return null;
+        return pool.get(Math.abs(seq) % pool.size());
+    }
+
+    private static String pickVoiceFile(CharacterPack p, RearConfig cfg, int seq) {
+        if (p == null || p.voices.isEmpty()) return null;
+        if (RearConfig.VOICE_MODE_FIXED.equals(cfg.voiceMode)
+                && !cfg.fixedVoiceFile.isEmpty()
+                && p.voices.contains(cfg.fixedVoiceFile)) {
+            return cfg.fixedVoiceFile;
+        }
+        return p.voices.get(Math.abs(seq) % p.voices.size());
+    }
+
+    private void syncSecondCharacter(RearConfig cfg) {
+        if (!cfg.duoEnabled) {
+            if (l2dModel2 != null || !loadedSecondCharId.isEmpty()) {
+                releaseSecondCharacter();
+            }
+            return;
+        }
+        if (!cfg.secondCharacter.equals(loadedSecondCharId) || l2dModel2 == null) {
+            releaseSecondCharacter();
+            try {
+                pack2 = CharacterPack.loadById(context, cfg.secondCharacter);
+                if (!"cubism4".equalsIgnoreCase(pack2.format)) {
+                    pack2 = null;
+                    loadedSecondCharId = cfg.secondCharacter;
+                    return;
+                }
+                l2dModel2 = new RearLive2dModel(pack2);
+                l2dModel2.loadAndSetup(Math.max(1, viewWidth), Math.max(1, viewHeight),
+                        cfg.secondScale, cfg.secondOffsetX, cfg.secondOffsetY);
+                glTextureCount2 = uploadTexturesFor(pack2, l2dModel2, glTextures2);
+                l2dModel2.playIdle(PRIORITY_IDLE);
+                loadedSecondCharId = cfg.secondCharacter;
+                appliedScaleMul2 = cfg.secondScale;
+                appliedOffsetX2 = cfg.secondOffsetX;
+                appliedOffsetY2 = cfg.secondOffsetY;
+                Log.i(TAG, "Loaded Duo 2nd character: " + pack2.id);
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed to load Duo 2nd character " + cfg.secondCharacter, t);
+                releaseSecondCharacter();
+                loadedSecondCharId = cfg.secondCharacter;
+            }
+        } else if (Float.compare(cfg.secondScale, appliedScaleMul2) != 0
+                || Float.compare(cfg.secondOffsetX, appliedOffsetX2) != 0
+                || Float.compare(cfg.secondOffsetY, appliedOffsetY2) != 0) {
+            l2dModel2.applyFraming(cfg.secondScale, cfg.secondOffsetX, cfg.secondOffsetY);
+            appliedScaleMul2 = cfg.secondScale;
+            appliedOffsetX2 = cfg.secondOffsetX;
+            appliedOffsetY2 = cfg.secondOffsetY;
+        }
+    }
+
+    private void releaseSecondCharacter() {
+        if (glTextureCount2 > 0) {
+            try { GLES20.glDeleteTextures(glTextureCount2, glTextures2, 0); } catch (Throwable ignored) {}
+            glTextureCount2 = 0;
+        }
+        if (l2dModel2 != null) {
+            try { l2dModel2.releaseModel(); } catch (Throwable ignored) {}
+            l2dModel2 = null;
+        }
+        pack2 = null;
+        loadedSecondCharId = "";
+    }
+
+    private int uploadTexturesFor(CharacterPack targetPack, RearLive2dModel targetModel, int[] targetIds) {
+        int count = Math.min(targetPack.textureFiles.size(), targetIds.length);
+        if (count == 0) return 0;
+        GLES20.glGenTextures(count, targetIds, 0);
+        int uploaded = 0;
+        for (int i = 0; i < count; i++) {
+            File texFile = targetPack.textureFiles.get(i);
+            Bitmap bmp = decodeTextureDownsampled(texFile, 768);
+            if (bmp == null) continue;
+            try {
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, targetIds[i]);
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR_MIPMAP_LINEAR);
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0);
+                GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D);
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
+                targetModel.getAndroidRenderer().bindTexture(i, targetIds[i]);
+            } finally {
+                bmp.recycle();
+            }
+        }
+        targetModel.getAndroidRenderer().isPremultipliedAlpha(true);
+        return count;
+    }
+
+    private void hotSwapCharacter(RearConfig cfg) {
+        long t0 = System.nanoTime();
+        boolean wasFallback = useFallback;
+        releaseNativeResources();
+        resetTransitionState();
+        try {
+            loadCharacterIntoGl(cfg.activeCharacter, cfg);
+            useFallback = false;
+            firstFrameLogged = false;
+            long ms = (System.nanoTime() - t0) / 1_000_000L;
+            Log.i(TAG, "Hot-swapped character -> " + pack.id + " in " + ms + "ms");
+        } catch (Throwable t) {
+            Log.e(TAG, "Hot-swap failed for " + cfg.activeCharacter, t);
+            releaseNativeResources();
+            useFallback = true;
+            loadedCharacterId = cfg.activeCharacter;
+            if (!wasFallback) {
+                fallback.onSurfaceCreated();
+                fallback.onSurfaceChanged(viewWidth, viewHeight);
+            }
+        }
+    }
+
+    private void loadCharacterIntoGl(String characterId, RearConfig cfg) throws Exception {
+        pack = CharacterPack.loadById(context, characterId);
+        if (!"cubism4".equalsIgnoreCase(pack.format)) {
+            throw new UnsupportedOperationException("Unsupported character format: " + pack.format);
+        }
+
+        l2dModel = new RearLive2dModel(pack);
+        l2dModel.loadAndSetup(Math.max(1, viewWidth), Math.max(1, viewHeight),
+                cfg.scaleMultiplier, cfg.offsetXDelta, cfg.offsetYDelta);
+        uploadTextures();
+        l2dModel.playIdle(PRIORITY_IDLE);
+
+        loadedCharacterId = characterId;
+        appliedScaleMul = cfg.scaleMultiplier;
+        appliedOffsetXDelta = cfg.offsetXDelta;
+        appliedOffsetYDelta = cfg.offsetYDelta;
+
+        Log.i(TAG, "Loaded Live2D character: " + pack.id
+                + " (baseScale=" + pack.displayScale + ", mul=" + cfg.scaleMultiplier
+                + ", baked=" + pack.bakeInfo.exists + ", textures=" + glTextureCount + ")");
+    }
+
+    private void scanAndReportCharacters() {
+        try {
+            List<CharacterPack.Summary> list = CharacterPack.listAvailable(context);
+            String json = CharacterPack.serializeSummaries(list);
+            context.getContentResolver().call(
+                    RearConfigProvider.URI,
+                    RearConfigProvider.METHOD_REPORT_CHARACTERS,
+                    json,
+                    null);
+            Log.i(TAG, "Reported available characters: " + list.size());
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to report character list", t);
+        }
+    }
+
+    private int cutoutWidth() {
+        if (viewWidth == 904) return CAMERA_CUTOUT_PX;
+        return Math.round(viewWidth * CAMERA_CUTOUT_FRACTION);
+    }
+
+    private void updateProjection(int vw, int vh, int cutout) {
+        projection.loadIdentity();
+        float aspect = (float) vw / (float) Math.max(1, vh);
+        projection.scale(1.0f / aspect, 1.0f);
+        if (cutout > 0) {
+            projection.translateX((float) cutout / (float) vw);
+        }
+    }
+
+    private void ensureFrameworkStarted() {
+        if (!CubismFramework.isStarted()) {
+            CubismFramework.Option option = new CubismFramework.Option();
+            option.loggingLevel = CubismFrameworkConfig.LogLevel.WARNING;
+            option.setLogFunction(new ICubismLogger() {
+                @Override
+                public void print(String message) {
+                    Log.d(TAG, message);
+                }
+            });
+            option.loadFileFunction = new ICubismLoadFileFunction() {
+                @Override
+                public byte[] load(String filePath) {
+                    return loadModuleAssetBytes(filePath);
+                }
+            };
+            CubismFramework.startUp(option);
+        }
+        if (!CubismFramework.isInitialized()) {
+            CubismFramework.initialize();
+        }
+    }
+
+    private byte[] loadModuleAssetBytes(String filePath) {
+        try {
+            if (moduleAssets == null) {
+                Context pkgCtx = context.createPackageContext(MODULE_PKG, Context.CONTEXT_IGNORE_SECURITY);
+                moduleAssets = pkgCtx.getAssets();
+            }
+            try (InputStream in = moduleAssets.open(filePath)) {
+                return readStreamBytes(in);
+            }
+        } catch (Throwable primaryErr) {
+            try (InputStream in = Live2dSceneRenderer.class.getClassLoader()
+                    .getResourceAsStream("assets/" + filePath)) {
+                if (in != null) {
+                    return readStreamBytes(in);
+                }
+            } catch (Throwable ignored) {}
+            Log.e(TAG, "Shader/asset load failed: " + filePath, primaryErr);
+            return null;
+        }
+    }
+
+    private static byte[] readStreamBytes(InputStream in) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) >= 0) {
+            out.write(buf, 0, n);
+        }
+        return out.toByteArray();
+    }
+
+    private void uploadTextures() throws IOException {
+        List<File> files = pack.textureFiles;
+        glTextureCount = Math.min(files.size(), glTextures.length);
+        if (glTextureCount <= 0) return;
+
+        GLES20.glGenTextures(glTextureCount, glTextures, 0);
+        CubismRendererAndroid renderer = l2dModel.getAndroidRenderer();
+        for (int i = 0; i < glTextureCount; i++) {
+            File texFile = files.get(i);
+            Bitmap bmp = decodeTextureDownsampled(texFile, 768);
+            if (bmp == null) {
+                throw new IOException("Failed to decode texture: " + texFile);
+            }
+            try {
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, glTextures[i]);
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR_MIPMAP_LINEAR);
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0);
+                GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D);
+                renderer.bindTexture(i, glTextures[i]);
+            } finally {
+                bmp.recycle();
+            }
+        }
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
+        renderer.isPremultipliedAlpha(true);
+    }
+
+    private void releaseNativeResources() {
+        if (glTextureCount > 0) {
+            try {
+                GLES20.glDeleteTextures(glTextureCount, glTextures, 0);
+            } catch (Throwable ignored) {}
+            glTextureCount = 0;
+        }
+        if (l2dModel != null) {
+            try {
+                l2dModel.releaseModel();
+            } catch (Throwable ignored) {}
+            l2dModel = null;
+        }
+    }
+
+    /**
+     * Downsamples oversized Live2D atlases (e.g. 2048x2048 -> 1024x1024) for the 904x572 rear OLED.
+     * Cuts GPU VRAM & heap peak by ~75% while preserving crisp supersampled quality.
+     */
+    private static Bitmap decodeTextureDownsampled(File texFile, int maxDim) {
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(texFile.getAbsolutePath(), opts);
+        int sample = 1;
+        int w = opts.outWidth;
+        int h = opts.outHeight;
+        while ((w / sample) > maxDim || (h / sample) > maxDim) {
+            sample <<= 1;
+        }
+        BitmapFactory.Options dec = new BitmapFactory.Options();
+        dec.inSampleSize = sample;
+        dec.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        return BitmapFactory.decodeFile(texFile.getAbsolutePath(), dec);
+    }
+
+    private static byte[] readFileBytes(File file) throws IOException {
+        try (FileInputStream in = new FileInputStream(file);
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) >= 0) {
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        }
+    }
+
+    private void resetTransitionState() {
+        lastMode = null;
+        currentBrightness = startBrightness = targetBrightness = 1.0f;
+        currentBgScale = startBgScale = targetBgScale = 1.0f;
+        currentPhysicsWeight = startPhysicsWeight = targetPhysicsWeight = 0.0f;
+        brightAnimElapsed = 1.0f;
+        brightAnimDuration = 0.0f;
+        physicsAnimElapsed = 1.0f;
+        physicsAnimDuration = 0.0f;
+    }
+
+    private void updateModeTransitions(
+            DisplayStateHub.RenderMode mode,
+            RearConfig cfg,
+            boolean resumedFromPause,
+            float dt) {
+        float wantBright = (mode == DisplayStateHub.RenderMode.AOD) ? cfg.aodBrightness : 1.0f;
+        float wantBg = (mode == DisplayStateHub.RenderMode.AOD) ? cfg.aodBgBrightness : cfg.bgBrightness;
+        float wantPhys = (mode == DisplayStateHub.RenderMode.ACTIVE && l2dModel.hasPhysics()) ? 1.0f : 0.0f;
+
+        if (lastMode == null) {
+            currentBrightness = startBrightness = targetBrightness = wantBright;
+            currentBgScale = startBgScale = targetBgScale = wantBg;
+            currentPhysicsWeight = startPhysicsWeight = targetPhysicsWeight = wantPhys;
+            brightAnimElapsed = 1.0f;
+            brightAnimDuration = 0.0f;
+            physicsAnimElapsed = 1.0f;
+            physicsAnimDuration = 0.0f;
+            if (wantPhys > 0.5f) {
+                l2dModel.stabilizePhysicsForWake();
+            }
+            lastMode = mode;
+            return;
+        }
+
+        boolean modeChanged = (mode != lastMode);
+        boolean brightTargetChanged = Math.abs(wantBright - targetBrightness) > 0.005f
+                || Math.abs(wantBg - targetBgScale) > 0.005f;
+        boolean physTargetChanged = Math.abs(wantPhys - targetPhysicsWeight) > 0.005f;
+
+        if (resumedFromPause || modeChanged || brightTargetChanged || physTargetChanged) {
+            if (resumedFromPause && mode != DisplayStateHub.RenderMode.AOD) {
+                startBrightness = 0.15f;
+                currentBrightness = 0.15f;
+                targetBrightness = wantBright;
+                startBgScale = 0.08f;
+                currentBgScale = 0.08f;
+                targetBgScale = wantBg;
+                brightAnimElapsed = 0.0f;
+                brightAnimDuration = 0.28f;
+            } else if (modeChanged || brightTargetChanged) {
+                if (mode == DisplayStateHub.RenderMode.AOD) {
+                    // Snap immediately to AOD dim levels on the very first AOD frame (works with dimFreeze too)
+                    startBrightness = currentBrightness = targetBrightness = wantBright;
+                    startBgScale = currentBgScale = targetBgScale = wantBg;
+                    brightAnimElapsed = 1.0f;
+                    brightAnimDuration = 0.0f;
+                } else {
+                    startBrightness = currentBrightness;
+                    targetBrightness = wantBright;
+                    startBgScale = currentBgScale;
+                    targetBgScale = wantBg;
+                    brightAnimElapsed = 0.0f;
+                    brightAnimDuration = 0.24f;
+                }
+            }
+
+            if (physTargetChanged) {
+                if (wantPhys > 0.5f && currentPhysicsWeight <= 0.001f) {
+                    l2dModel.stabilizePhysicsForWake();
+                }
+                startPhysicsWeight = currentPhysicsWeight;
+                targetPhysicsWeight = wantPhys;
+                physicsAnimElapsed = 0.0f;
+                physicsAnimDuration = (wantPhys > 0.5f) ? 0.45f : 0.50f;
+            }
+
+            if (modeChanged || resumedFromPause) {
+                Log.i(TAG, String.format(
+                        "Mode transition: %s -> %s (resumed=%s, bright %.2f->%.2f in %.2fs, phys %.2f->%.2f in %.2fs)",
+                        lastMode, mode, resumedFromPause,
+                        startBrightness, targetBrightness, brightAnimDuration,
+                        startPhysicsWeight, targetPhysicsWeight, physicsAnimDuration));
+            }
+            lastMode = mode;
+        }
+
+        if (brightAnimDuration > 0.0f && brightAnimElapsed < brightAnimDuration) {
+            brightAnimElapsed = Math.min(brightAnimDuration, brightAnimElapsed + dt);
+            float t = brightAnimElapsed / brightAnimDuration;
+            float easeOut = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
+            currentBrightness = startBrightness + (targetBrightness - startBrightness) * easeOut;
+            currentBgScale = startBgScale + (targetBgScale - startBgScale) * easeOut;
+        } else {
+            currentBrightness = targetBrightness;
+            currentBgScale = targetBgScale;
+        }
+
+        if (physicsAnimDuration > 0.0f && physicsAnimElapsed < physicsAnimDuration) {
+            physicsAnimElapsed = Math.min(physicsAnimDuration, physicsAnimElapsed + dt);
+            float t = physicsAnimElapsed / physicsAnimDuration;
+            float smooth = t * t * (3.0f - 2.0f * t);
+            currentPhysicsWeight = startPhysicsWeight + (targetPhysicsWeight - startPhysicsWeight) * smooth;
+        } else {
+            currentPhysicsWeight = targetPhysicsWeight;
+        }
+    }
+
+    private static final class RearLive2dModel extends CubismUserModel {
+        private final CharacterPack pack;
+        private final Map<String, CubismMotion> motionCache = new HashMap<>();
+        private final Map<String, CubismExpressionMotion> expressionCache = new HashMap<>();
+        private CubismPhysics physics;
+        private int[] physicsParamIndices = new int[0];
+        private float[] bakedParamSnapshot = new float[0];
+        private PartialBakeLut.RhythmLut rhythmLut;
+        private int[] rhythmParamIndices;
+        private PartialBakeLut.LookLut lookLut;
+        private int[] lookParamIndices;
+        private int idxMouthOpenY = -1;
+        private int idxAngleZ = -1;
+        private int idxBodyAngleZ = -1;
+        private int idxAngleY = -1;
+        private int idxBodyAngleY = -1;
+        private float smoothDragX = 0f;
+        private float smoothDragY = 0f;
+        private float lookTargetX;
+        private float lookTargetY;
+        private static final double LOOK_RETURN_SECONDS = 0.34;
+        private boolean trackingLook;
+        private double lookReturnStart = -1.0;
+        private double lookFrameTime;
+        private float lookReturnX;
+        private float lookReturnY;
+        private CubismLook look;
+        private boolean playingInteraction = false;
+        private float interactionSwayDamp = 1.0f;
+
+        RearLive2dModel(CharacterPack pack) {
+            this.pack = pack;
+        }
+
+        void loadAndSetup(int renderW, int renderH, float scaleMul, float offsetXDelta, float offsetYDelta) throws IOException {
+            byte[] mocBytes = readFileBytes(pack.mocFile);
+            loadModel(mocBytes, false);
+            if (getModel() == null) {
+                throw new IllegalStateException("CubismModel creation failed for " + pack.mocFile);
+            }
+
+            applyFraming(scaleMul, offsetXDelta, offsetYDelta);
+
+            if (!pack.expressions.isEmpty()) {
+                updateScheduler.addUpdatableList(new CubismExpressionUpdater(expressionManager));
+            }
+            CubismIdManager ids = CubismFramework.getIdManager();
+            look = CubismLook.create();
+            List<CubismLook.LookParameterData> lookParams = new ArrayList<>();
+            lookParams.add(new CubismLook.LookParameterData(
+                    ids.getId(CubismDefaultParameterId.ParameterId.ANGLE_X.getId()), 25.0f));
+            lookParams.add(new CubismLook.LookParameterData(
+                    ids.getId(CubismDefaultParameterId.ParameterId.ANGLE_Y.getId()), 0.0f, 25.0f));
+            lookParams.add(new CubismLook.LookParameterData(
+                    ids.getId(CubismDefaultParameterId.ParameterId.ANGLE_Z.getId()), 0.0f, 0.0f, -20.0f));
+            lookParams.add(new CubismLook.LookParameterData(
+                    ids.getId(CubismDefaultParameterId.ParameterId.BODY_ANGLE_X.getId()), 8.0f));
+            lookParams.add(new CubismLook.LookParameterData(
+                    ids.getId(CubismDefaultParameterId.ParameterId.EYE_BALL_X.getId()), 1.0f));
+            lookParams.add(new CubismLook.LookParameterData(
+                    ids.getId(CubismDefaultParameterId.ParameterId.EYE_BALL_Y.getId()), 0.0f, 1.0f));
+            look.setParameters(lookParams);
+            updateScheduler.sortUpdatableList();
+
+            CubismModel cmInit = getModel();
+            cmInit.saveParameters();
+            idxMouthOpenY = cmInit.getParameterIndex(ids.getId(CubismDefaultParameterId.ParameterId.MOUTH_OPEN_Y.getId()));
+            idxAngleZ = cmInit.getParameterIndex(ids.getId(CubismDefaultParameterId.ParameterId.ANGLE_Z.getId()));
+            idxBodyAngleZ = cmInit.getParameterIndex(ids.getId(CubismDefaultParameterId.ParameterId.BODY_ANGLE_Z.getId()));
+            idxAngleY = cmInit.getParameterIndex(ids.getId(CubismDefaultParameterId.ParameterId.ANGLE_Y.getId()));
+            idxBodyAngleY = cmInit.getParameterIndex(ids.getId(CubismDefaultParameterId.ParameterId.BODY_ANGLE_Y.getId()));
+
+            // Load modular partial-bake LUTs (rhythm sway + look drag) for zero-CPU runtime composition
+            rhythmLut = PartialBakeLut.RhythmLut.load(new File(pack.bakedDir, PartialBakeLut.RHYTHM_LUT_FILE));
+            if (rhythmLut != null) {
+                rhythmParamIndices = rhythmLut.resolveIndices(getModel());
+            }
+            lookLut = PartialBakeLut.LookLut.load(new File(pack.bakedDir, PartialBakeLut.LOOK_LUT_FILE));
+            if (lookLut != null) {
+                lookParamIndices = lookLut.resolveIndices(getModel());
+            }
+
+            if (hasFullPartialBake()) {
+                Log.i(TAG, "Partial-bake FULL active for " + pack.id + " (motions + rhythmLUT + lookLUT, 0-CPU physics)");
+            } else if (pack.physicsFile != null && pack.physicsFile.isFile()) {
+                try {
+                    byte[] physBytes = readFileBytes(pack.physicsFile);
+                    physics = CubismPhysics.create(physBytes);
+                    Set<String> outIds = PhysicsBaker.extractPhysicsOutputParamIds(physBytes);
+                    List<Integer> idxList = new ArrayList<>();
+                    CubismModel cm = getModel();
+                    for (String pid : outIds) {
+                        int pIdx = cm.getParameterIndex(ids.getId(pid));
+                        if (pIdx >= 0) {
+                            idxList.add(pIdx);
+                        }
+                    }
+                    physicsParamIndices = new int[idxList.size()];
+                    for (int i = 0; i < idxList.size(); i++) {
+                        physicsParamIndices[i] = idxList.get(i);
+                    }
+                    bakedParamSnapshot = new float[physicsParamIndices.length];
+                    physics.stabilization(cm);
+                } catch (Throwable t) {
+                    Log.w(TAG, "Failed to initialize live CubismPhysics for " + pack.id, t);
+                    physics = null;
+                    physicsParamIndices = new int[0];
+                    bakedParamSnapshot = new float[0];
+                }
+            }
+
+            CubismRenderer renderer = CubismRendererAndroid.create(renderW, renderH);
+            setupRenderer(renderer);
+            getAndroidRenderer().setDrawableClippingMaskBufferSize(256.0f, 256.0f);
+            getAndroidRenderer().setAnisotropy(0.0f);
+        }
+
+        void applyFraming(float scaleMul, float offsetXDelta, float offsetYDelta) {
+            CubismModelMatrix mm = getModelMatrix();
+            mm.setHeight(2.0f * pack.displayScale * scaleMul);
+            mm.translate(pack.offsetX + offsetXDelta, pack.offsetY + offsetYDelta);
+        }
+
+        CubismRendererAndroid getAndroidRenderer() {
+            return getRenderer();
+        }
+
+        boolean hasFullPartialBake() {
+            return pack.bakeInfo.exists && rhythmLut != null && lookLut != null;
+        }
+
+        boolean isPlayingInteraction() {
+            return playingInteraction;
+        }
+
+        void setLookTarget(float x, float y, boolean tracking, double timeSeconds) {
+            if (tracking) {
+                lookReturnStart = -1.0;
+            } else if (trackingLook) {
+                lookReturnStart = timeSeconds;
+                lookReturnX = smoothDragX;
+                lookReturnY = smoothDragY;
+            }
+            trackingLook = tracking;
+            lookFrameTime = timeSeconds;
+            lookTargetX = x;
+            lookTargetY = y;
+        }
+
+        boolean isLookSettling() {
+            return lookReturnStart >= 0.0;
+        }
+
+        private void updateLookPosition(float dt) {
+            if (trackingLook) {
+                float follow = (float) -Math.expm1(-dt / 0.026f);
+                smoothDragX += (lookTargetX - smoothDragX) * follow;
+                smoothDragY += (lookTargetY - smoothDragY) * follow;
+            } else if (lookReturnStart >= 0.0) {
+                float progress = (float) ((lookFrameTime - lookReturnStart) / LOOK_RETURN_SECONDS);
+                if (progress >= 1f) {
+                    smoothDragX = 0f;
+                    smoothDragY = 0f;
+                    lookReturnStart = -1.0;
+                } else {
+                    // Ease-out back with about 8% overshoot.
+                    float remaining = 1f - progress;
+                    float displacement = remaining * remaining * (2.5f * remaining - 1.5f);
+                    smoothDragX = lookReturnX * displacement;
+                    smoothDragY = lookReturnY * displacement;
+                }
+            }
+        }
+
+        String getActiveBakeSubtitle() {
+            if (pack == null || !pack.bakeInfo.exists) return "";
+            if (hasFullPartialBake()) {
+                return "BAKE " + pack.bakeInfo.sampleFps + "fps · FULL";
+            }
+            return "BAKE " + pack.bakeInfo.sampleFps + "fps · MOTION";
+        }
+
+        boolean hasPhysics() {
+            return !hasFullPartialBake() && physics != null && physicsParamIndices.length > 0;
+        }
+
+        void stabilizePhysicsForWake() {
+            CubismModel m = getModel();
+            if (physics != null && m != null) {
+                physics.stabilization(m);
+            }
+        }
+
+        void update(float deltaTimeSeconds, float livePhysicsWeight,
+                    float swayBlend, float swayPhase, float bassEnergy, float beatPulse, float lipSyncLevel) {
+            CubismModel m = getModel();
+            if (m == null) return;
+
+            m.loadParameters();
+            if (motionManager.isFinished()) {
+                if (playingInteraction) {
+                    playingInteraction = false;
+                    resetToNeutralExpression();
+                }
+                playIdle(PRIORITY_IDLE);
+            }
+            motionManager.updateMotion(m, deltaTimeSeconds);
+            m.saveParameters();
+
+            updateScheduler.onLateUpdate(m, deltaTimeSeconds);
+            updateLookPosition(deltaTimeSeconds);
+            look.updateParameters(m, smoothDragX, smoothDragY);
+
+            // Real-time Lip Sync for voice playback (cached index, zero per-frame ID lookup)
+            if (lipSyncLevel > 0.005f && idxMouthOpenY >= 0) {
+                float curMouth = m.getParameterValue(idxMouthOpenY);
+                m.setParameterValue(idxMouthOpenY, Math.max(curMouth, lipSyncLevel));
+            }
+
+            // Smoothly damp music sway during tap/interaction motions so head/body actions stay crisp
+            float targetSwayDamp = playingInteraction ? 0.22f : 1.0f;
+            interactionSwayDamp += (targetSwayDamp - interactionSwayDamp) * Math.min(1f, deltaTimeSeconds * 10f);
+            float effectiveSway = swayBlend * interactionSwayDamp;
+
+            // Overlay beat-locked, restrained head & body sway (cached indices, zero per-frame ID lookup)
+            if (effectiveSway > 0.01f) {
+                float s = (float) Math.sin(swayPhase);
+                float headZ = s * 4.2f * effectiveSway;
+                float bodyZ = s * 2.0f * effectiveSway;
+                float headY = -beatPulse * 2.8f * effectiveSway;
+                float bodyY = -beatPulse * 1.2f * effectiveSway;
+                if (idxAngleZ >= 0) m.addParameterValue(idxAngleZ, headZ);
+                if (idxBodyAngleZ >= 0) m.addParameterValue(idxBodyAngleZ, bodyZ);
+                if (idxAngleY >= 0) m.addParameterValue(idxAngleY, headY);
+                if (idxBodyAngleY >= 0) m.addParameterValue(idxBodyAngleY, bodyY);
+            }
+
+            // Compose partial-baked physics LUTs on demand (zero real-time physics CPU!)
+            if (hasFullPartialBake()) {
+                if (effectiveSway > 0.01f && rhythmLut != null) {
+                    float amp = effectiveSway * (0.55f + 0.65f * bassEnergy);
+                    rhythmLut.applyAdditive(m, rhythmParamIndices, swayPhase, amp);
+                }
+                if (lookLut != null) {
+                    lookLut.applyAdditive(m, lookParamIndices, smoothDragX, smoothDragY);
+                }
+            } else if (physics != null && livePhysicsWeight > 0.001f) {
+                for (int i = 0; i < physicsParamIndices.length; i++) {
+                    bakedParamSnapshot[i] = m.getParameterValue(physicsParamIndices[i]);
+                }
+                physics.evaluate(m, deltaTimeSeconds);
+                if (livePhysicsWeight < 0.999f) {
+                    for (int i = 0; i < physicsParamIndices.length; i++) {
+                        int idx = physicsParamIndices[i];
+                        float liveVal = m.getParameterValue(idx);
+                        m.setParameterValue(idx,
+                                bakedParamSnapshot[i] + (liveVal - bakedParamSnapshot[i]) * livePhysicsWeight);
+                    }
+                }
+            }
+
+            m.update();
+        }
+
+        void draw(CubismMatrix44 vpMatrix) {
+            CubismMatrix44.multiply(
+                    getModelMatrix().getArray(),
+                    vpMatrix.getArray(),
+                    vpMatrix.getArray());
+            CubismRendererAndroid r = getAndroidRenderer();
+            r.setMvpMatrix(vpMatrix);
+            r.drawModel();
+        }
+
+        void playIdle(int priority) {
+            String group = pack.idleGroup;
+            if (group == null || group.isEmpty()) return;
+            startMotionGroup(group, 0, priority, true);
+        }
+
+        void triggerAction(String actionName) {
+            if (actionName == null || actionName.isEmpty()) return;
+            boolean started = startMotionGroup(actionName, 0, PRIORITY_FORCE, false);
+            String exprName = pack.interactionExpressions.get(actionName);
+            if ((exprName == null || exprName.isEmpty()) && pack.expressions.containsKey("exp_" + actionName)) {
+                exprName = "exp_" + actionName;
+            }
+            if (started) {
+                playingInteraction = true;
+                if (exprName != null && !exprName.isEmpty()) {
+                    startExpressionByName(exprName);
+                } else {
+                    resetToNeutralExpression();
+                }
+                Log.i(TAG, "Play action: " + actionName + " (expr=" + exprName + ")");
+            }
+        }
+
+        private void resetToNeutralExpression() {
+            if (pack.expressions.containsKey("exp_idle01")) {
+                startExpressionByName("exp_idle01");
+            } else {
+                expressionManager.stopAllMotions();
+            }
+        }
+
+        private boolean startMotionGroup(String group, int index, int priority, boolean loop) {
+            List<File> files = pack.motions.get(group);
+            if (files == null || files.isEmpty()) return false;
+            int idx = index % files.size();
+            String cacheKey = group + "_" + idx;
+
+            if (priority == PRIORITY_FORCE) {
+                motionManager.setReservationPriority(priority);
+            } else if (!motionManager.reserveMotion(priority)) {
+                return false;
+            }
+
+            CubismMotion motion = motionCache.get(cacheKey);
+            if (motion == null) {
+                try {
+                    byte[] bytes = readFileBytes(files.get(idx));
+                    motion = loadMotion(bytes, false);
+                    if (motion != null) {
+                        motion.setFadeInTime(0.35f);
+                        motion.setFadeOutTime(0.35f);
+                        motion.setLoop(loop);
+                        motionCache.put(cacheKey, motion);
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "Failed to load motion " + cacheKey, t);
+                }
+            }
+            if (motion != null) {
+                motion.setLoop(loop);
+                motionManager.startMotionPriority(motion, priority);
+                return true;
+            }
+            return false;
+        }
+
+        private void startExpressionByName(String name) {
+            File file = pack.expressions.get(name);
+            if (file == null) return;
+            CubismExpressionMotion expr = expressionCache.get(name);
+            if (expr == null) {
+                try {
+                    byte[] bytes = readFileBytes(file);
+                    expr = loadExpression(bytes);
+                    if (expr != null) {
+                        expressionCache.put(name, expr);
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "Failed to load expression " + name, t);
+                }
+            }
+            if (expr != null) {
+                expressionManager.startMotionPriority(expr, PRIORITY_NORMAL);
+            }
+        }
+
+        void releaseModel() {
+            physics = null;
+            physicsParamIndices = new int[0];
+            bakedParamSnapshot = new float[0];
+            motionCache.clear();
+            expressionCache.clear();
+            delete();
+        }
+    }
+}

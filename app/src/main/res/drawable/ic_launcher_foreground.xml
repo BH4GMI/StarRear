@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Rear screen chassis outline (Xiaomi 17 Pro rear OLED silhouette) -->
+    <path
+        android:pathData="M29,34 L79,34 C84.52,34 89,38.48 89,44 L89,64 C89,69.52 84.52,74 79,74 L29,74 C23.48,74 19,69.52 19,64 L19,44 C19,38.48 23.48,34 29,34 Z"
+        android:strokeWidth="2.4"
+        android:strokeColor="#66FFFFFF">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="19"
+                android:startY="34"
+                android:endX="89"
+                android:endY="74"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FF0E111D" />
+                <item android:offset="1.0" android:color="#FF1A1F36" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Left dual camera rings -->
+    <path
+        android:fillColor="#FF05070D"
+        android:strokeWidth="1.8"
+        android:strokeColor="#99B3C7FF"
+        android:pathData="M32,45.5m-6.2,0a6.2,6.2 0,1 1,12.4 0a6.2,6.2 0,1 1,-12.4 0" />
+    <path
+        android:fillColor="#FF2A3B6E"
+        android:pathData="M32,45.5m-2.5,0a2.5,2.5 0,1 1,5 0a2.5,2.5 0,1 1,-5 0" />
+
+    <path
+        android:fillColor="#FF05070D"
+        android:strokeWidth="1.8"
+        android:strokeColor="#99B3C7FF"
+        android:pathData="M32,62.5m-6.2,0a6.2,6.2 0,1 1,12.4 0a6.2,6.2 0,1 1,-12.4 0" />
+    <path
+        android:fillColor="#FF2A3B6E"
+        android:pathData="M32,62.5m-2.5,0a2.5,2.5 0,1 1,5 0a2.5,2.5 0,1 1,-5 0" />
+
+    <!-- Right side Live2D sparkle star -->
+    <path android:pathData="M62,40 C62.8,48.5 65.5,51.2 74,52 C65.5,52.8 62.8,55.5 62,64 C61.2,55.5 58.5,52.8 50,52 C58.5,51.2 61.2,48.5 62,40 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="50"
+                android:startY="40"
+                android:endX="74"
+                android:endY="64"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FFFFB3D9" />
+                <item android:offset="0.5" android:color="#FF9CC4FF" />
+                <item android:offset="1.0" android:color="#FF7CF7E4" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Accent mini star -->
+    <path
+        android:fillColor="#FFE8F1FF"
+        android:pathData="M76,43 C76.4,45.6 77.2,46.4 79.8,46.8 C77.2,47.2 76.4,48 76,50.6 C75.6,48 74.8,47.2 72.2,46.8 C74.8,46.4 75.6,45.6 76,43 Z" />
+
+    <!-- Subtle audio wave bars at bottom right -->
+    <path
+        android:fillColor="#CC8AB4FF"
+        android:pathData="M52,66h2.6v4h-2.6z M57,63.5h2.6v6.5h-2.6z M62,65h2.6v5h-2.6z M67,62.5h2.6v7.5h-2.6z M72,65.5h2.6v4.5h-2.6z" />
+</vector>

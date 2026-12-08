@@ -1,0 +1,296 @@
+package io.github.rearnative;
+
+import android.media.audiofx.Visualizer;
+import android.util.Log;
+
+/**
+ * Real-time system audio FFT spectrum & beat tracker backed by android.media.audiofx.Visualizer(0).
+ * - Computes 28 smoothed log-spaced frequency bands, bass energy, beat pulse, and rhythm sway phase.
+ * - Automatically suspends capture when wave is disabled or no music is playing (0% audio CPU).
+ * - Gracefully falls back to music-active-gated rhythm envelope if host process lacks RECORD_AUDIO.
+ */
+final class AudioSpectrumTracker {
+    private static final String TAG = "RearNativeAudio";
+    static final int BAND_COUNT = 28;
+    private static final float INV_LOG_97 = (float) (1.0 / Math.log1p(96.0));
+
+    private Visualizer visualizer;
+    private boolean visualizerFailed = false;
+    private byte[] rawFft;
+    private int cachedBins = -1;
+    private final int[] bandBinStart = new int[BAND_COUNT];
+    private final int[] bandBinEnd = new int[BAND_COUNT];
+    private final float[] smoothedBands = new float[BAND_COUNT];
+    private float bassEnergy = 0f;
+    private float bassAvg = 0.12f;
+    private float beatPulse = 0f;
+    private float swayPhase = 0f;
+    private float musicBlend = 0f;
+    private boolean lastMusicActive = false;
+
+    // Real-time Low-Frequency Onset + Median IBI BPM estimator (zero per-frame alloc)
+    private static final int ENERGY_HIST_SIZE = 43;
+    private final float[] bassHistory = new float[ENERGY_HIST_SIZE];
+    private int bassHistIdx = 0;
+    private final long[] onsetTimesMs = new long[8];
+    private final long[] onsetSortedBuf = new long[8];
+    private final long[] onsetIbiBuf = new long[8];
+    private int onsetCount = 0;
+    private long lastOnsetMs = 0L;
+    private float estimatedBpm = 120f;
+
+    AudioSpectrumTracker() {}
+
+    void update(boolean enabled, boolean allowActive, boolean suppressForVoice, float dt, double timeSec) {
+        if (!enabled || !allowActive || suppressForVoice) {
+            releaseVisualizer();
+            decayToZero(dt);
+            return;
+        }
+
+        // Strict lyric-gated music detection: only activate on real music with lyrics (ignores Bilibili/videos)
+        boolean musicPlaying = DisplayStateHub.isMusicLyricActive();
+        lastMusicActive = musicPlaying;
+
+        if (!musicPlaying) {
+            releaseVisualizer();
+            decayToZero(dt);
+            return;
+        }
+
+        musicBlend = 1.0f;
+
+        // Real-time low-frequency Onset + Median IBI BPM tracking, falling back to track BPM from song data
+        boolean hasRealFft = false;
+        if (!visualizerFailed) {
+            hasRealFft = sampleOnsetBpm(dt);
+        } else {
+            estimatedBpm = DisplayStateHub.getTrackBpm();
+            bassEnergy = 0.45f;
+            beatPulse = 0f;
+        }
+
+        // Only synthesize fallback bars when real FFT is unavailable (e.g. Visualizer blocked)
+        if (!hasRealFft) {
+            int tick = (int) Math.floor(timeSec * 12.0);
+            for (int i = 0; i < BAND_COUNT; i++) {
+                float norm = (float) i / (BAND_COUNT - 1);
+                float centerEnv = (float) Math.sin(norm * Math.PI);
+                int h = (tick * 1103515245) ^ (i * 0x9E3779B9);
+                h = ((h >>> 16) ^ h) * 0x45d9f3b;
+                h = (h >>> 16) ^ h;
+                float rnd = (h & 0xFFFF) / 65535.0f;
+                smoothedBands[i] = (0.08f + 0.92f * rnd) * (0.28f + 0.72f * centerEnv);
+            }
+        }
+
+        // Non-linear sway frequency compression above 135 BPM to prevent jitter on fast tracks
+        float effectiveBpm = estimatedBpm <= 135.0f
+                ? estimatedBpm
+                : (135.0f + 20.0f * (float) Math.tanh((estimatedBpm - 135.0f) / 30.0f));
+        float beatsPerSec = effectiveBpm / 60.0f;
+        if (estimatedBpm <= 135.0f) {
+            double trackSec = DisplayStateHub.getCurrentTrackPositionSec();
+            swayPhase = (float) ((trackSec * Math.PI * beatsPerSec) % (Math.PI * 200.0));
+        } else {
+            swayPhase += dt * (float) (Math.PI * beatsPerSec);
+            if (swayPhase > Math.PI * 200.0) {
+                swayPhase -= (float) (Math.PI * 200.0);
+            }
+        }
+    }
+
+    private boolean sampleOnsetBpm(float dt) {
+        if (!sampleVisualizer(dt)) {
+            bassEnergy = 0.45f;
+            beatPulse = 0f;
+            return false;
+        }
+        // Adaptive moving-average threshold on sub-bass energy (<150 Hz)
+        float avg = 0f;
+        for (float v : bassHistory) avg += v;
+        avg /= ENERGY_HIST_SIZE;
+        bassHistory[bassHistIdx] = bassEnergy;
+        bassHistIdx = (bassHistIdx + 1) % ENERGY_HIST_SIZE;
+
+        long nowMs = android.os.SystemClock.uptimeMillis();
+        if (bassEnergy > avg * 1.35f && bassEnergy > 0.08f && (nowMs - lastOnsetMs) > 250L) {
+            lastOnsetMs = nowMs;
+            onsetTimesMs[onsetCount % onsetTimesMs.length] = nowMs;
+            onsetCount++;
+            int n = Math.min(onsetCount, onsetTimesMs.length);
+            if (n >= 4) {
+                System.arraycopy(onsetTimesMs, 0, onsetSortedBuf, 0, n);
+                java.util.Arrays.sort(onsetSortedBuf, 0, n);
+                int valid = 0;
+                for (int i = 1; i < n; i++) {
+                    long d = onsetSortedBuf[i] - onsetSortedBuf[i - 1];
+                    if (d >= 300L && d <= 1000L) {
+                        onsetIbiBuf[valid++] = d;
+                    }
+                }
+                if (valid >= 2) {
+                    java.util.Arrays.sort(onsetIbiBuf, 0, valid);
+                    long medianIbi = onsetIbiBuf[valid / 2];
+                    float bpm = 60000.0f / medianIbi;
+                    if (bpm >= 65f && bpm <= 185f) {
+                        estimatedBpm += (bpm - estimatedBpm) * 0.25f;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    private boolean sampleVisualizer(float dt) {
+        if (visualizer == null) {
+            Visualizer v = null;
+            try {
+                v = new Visualizer(0);
+                int[] range = Visualizer.getCaptureSizeRange();
+                int size = Math.min(512, Math.max(range[0], Math.min(range[1], 256)));
+                v.setCaptureSize(size);
+                v.setEnabled(true);
+                visualizer = v;
+                rawFft = new byte[size];
+                Log.i(TAG, "Real audio Visualizer(0) attached, captureSize=" + size);
+            } catch (Throwable t) {
+                if (v != null) {
+                    try { v.release(); } catch (Throwable ignored) {}
+                }
+                visualizerFailed = true;
+                Log.w(TAG, "Visualizer(0) unavailable in this process, using music-gated fallback: " + t.getMessage());
+                releaseVisualizer();
+                return false;
+            }
+        }
+
+        try {
+            if (visualizer.getFft(rawFft) != Visualizer.SUCCESS) {
+                return false;
+            }
+        } catch (Throwable t) {
+            releaseVisualizer();
+            return false;
+        }
+
+        int bins = rawFft.length / 2;
+        if (bins < 8) return false;
+        if (bins != cachedBins) {
+            cachedBins = bins;
+            for (int i = 0; i < BAND_COUNT; i++) {
+                float f0 = (float) i / BAND_COUNT;
+                float f1 = (float) (i + 1) / BAND_COUNT;
+                int b0 = Math.max(1, Math.min(bins - 1, (int) Math.floor(Math.pow(bins - 1, f0))));
+                int b1 = Math.max(b0 + 1, Math.min(bins, (int) Math.ceil(Math.pow(bins - 1, f1))));
+                bandBinStart[i] = b0;
+                bandBinEnd[i] = b1;
+            }
+        }
+
+        // Compute 28 log-spaced frequency bands from FFT bins
+        float bassSum = 0f;
+        int bassCount = 0;
+        for (int i = 0; i < BAND_COUNT; i++) {
+            int b0 = bandBinStart[i];
+            int b1 = bandBinEnd[i];
+
+            float maxMagSq = 0f;
+            for (int b = b0; b < b1; b++) {
+                float re = rawFft[b * 2];
+                float im = rawFft[b * 2 + 1];
+                float magSq = re * re + im * im;
+                if (magSq > maxMagSq) maxMagSq = magSq;
+            }
+            // Logarithmic perceptual scaling
+            float level = (float) (Math.log1p(Math.sqrt(maxMagSq)) * INV_LOG_97);
+            if (level < 0.04f) level = 0f;
+            if (level > 1.0f) level = 1.0f;
+
+            float rate = level > smoothedBands[i] ? 22f : 8.5f;
+            smoothedBands[i] += (level - smoothedBands[i]) * Math.min(1f, dt * rate);
+
+            if (i < 5) {
+                bassSum += smoothedBands[i];
+                bassCount++;
+            }
+        }
+
+        float curBass = bassCount > 0 ? (bassSum / bassCount) : 0f;
+        bassEnergy += (curBass - bassEnergy) * Math.min(1f, dt * 14f);
+        bassAvg += (curBass - bassAvg) * Math.min(1f, dt * 1.8f);
+
+        float transientDiff = curBass - bassAvg * 1.18f;
+        if (transientDiff > 0.06f) {
+            beatPulse = Math.min(1.0f, Math.max(beatPulse, transientDiff * 3.2f));
+        } else {
+            beatPulse *= (float) Math.exp(-dt * 10.0);
+        }
+        return true;
+    }
+
+    private void decayToZero(float dt) {
+        float decay = (float) Math.exp(-dt * 6.0);
+        musicBlend *= decay;
+        bassEnergy *= decay;
+        beatPulse *= decay;
+        for (int i = 0; i < BAND_COUNT; i++) {
+            smoothedBands[i] *= decay;
+        }
+        if (musicBlend < 0.005f) {
+            musicBlend = 0f;
+        }
+    }
+
+    float[] getBands() {
+        return smoothedBands;
+    }
+
+    float getMusicBlend() {
+        return musicBlend;
+    }
+
+    float getBassEnergy() {
+        return bassEnergy;
+    }
+
+    float getBeatPulse() {
+        return beatPulse;
+    }
+
+    float getSwayPhase() {
+        return swayPhase;
+    }
+
+    /**
+     * Non-linear sway amplitude curve anchored at 135 BPM (~0.805):
+     * preserves natural sway <=135 BPM and attenuates steeply on faster tracks.
+     */
+    float getSwayAmpFactor() {
+        float bpm = Math.max(60.0f, estimatedBpm);
+        if (bpm <= 135.0f) {
+            float ratio = 115.0f / bpm;
+            float amp = (float) Math.pow(ratio, 1.35);
+            return Math.max(0.80f, Math.min(1.10f, amp));
+        }
+        float excess = (bpm - 135.0f) / 35.0f;
+        float amp = 0.805f / (1.0f + 1.45f * excess * excess);
+        return Math.max(0.18f, amp);
+    }
+
+    boolean isMusicActive() {
+        return lastMusicActive;
+    }
+
+    void release() {
+        releaseVisualizer();
+    }
+
+    private void releaseVisualizer() {
+        if (visualizer != null) {
+            try { visualizer.setEnabled(false); } catch (Throwable ignored) {}
+            try { visualizer.release(); } catch (Throwable ignored) {}
+            visualizer = null;
+        }
+    }
+}

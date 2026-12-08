@@ -1,0 +1,25 @@
+# Gradle & build outputs
+.gradle/
+build/
+app/build/
+dist/
+local.properties
+
+# Signing secrets
+keystore.properties
+*.keystore
+*.jks
+
+# Large third-party SDK & copyrighted media asset packs
+sdk/
+packs/
+voices/
+backgrounds/
+*.apk
+*.zip
+
+# IDE & OS
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
