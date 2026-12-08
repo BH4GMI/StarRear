@@ -278,6 +278,7 @@ public final class RearNativeModule implements IXposedHookLoadPackage {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     DisplayStateHub.setDozeDreaming(true);
+                    cancelDozeAutoOffAlarm(param.thisObject);
                     XposedBridge.log("RearNative: DozeService onDreamingStarted -> mode=" + DisplayStateHub.getEffectiveMode());
                 }
             });
@@ -299,9 +300,32 @@ public final class RearNativeModule implements IXposedHookLoadPackage {
                     }
                 }
             });
+            // Disable HyperOS 90s rear-screen auto-off timer when main screen is unlocked (Keyguard false)
+            hookOptionalMethod(service, "b", new Class<?>[]{boolean.class}, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (!param.hasThrowable() && Boolean.FALSE.equals(param.args[0])) {
+                        cancelDozeAutoOffAlarm(param.thisObject);
+                    }
+                }
+            });
             XposedBridge.log("RearNative: DozeService hook installed");
         } catch (Throwable t) {
             XposedBridge.log("RearNative: DozeService hook unavailable: " + t);
+        }
+    }
+
+    private static void cancelDozeAutoOffAlarm(Object dozeService) {
+        if (dozeService == null) return;
+        try {
+            Object alarm = XposedHelpers.getObjectField(dozeService, "q");
+            if (alarm != null) {
+                XposedHelpers.callMethod(alarm, "a");
+            }
+            XposedHelpers.setBooleanField(dozeService, "s", false);
+            XposedBridge.log("RearNative: cancelled DozeService 90s auto-off alarm (keep rear on while main awake)");
+        } catch (Throwable ignored) {
+            // Host version may differ; safely ignore.
         }
     }
 
