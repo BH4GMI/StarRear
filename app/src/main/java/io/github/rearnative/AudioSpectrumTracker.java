@@ -97,12 +97,11 @@ final class AudioSpectrumTracker {
         float targetEnergy = DisplayStateHub.getPhraseEnergy();
         smoothedPhraseEnergy += (targetEnergy - smoothedPhraseEnergy) * Math.min(1.0f, dt * 1.4f);
 
-        // Smooth Half-Time split above ~142-158 BPM: body/head sway drops to 0.5x BPM while nod keeps 1x BPM
-        float ht = Math.max(0f, Math.min(1f, (smoothedBpm - 142.0f) / 16.0f));
-        halfTimeMix = ht * ht * (3.0f - 2.0f * ht);
-        float swayBpm = smoothedBpm * (1.0f - 0.5f * halfTimeMix);
+        // Always use Half-Time (0.5x BPM) for relaxed bar-level body/head sway + 1x BPM beat nod
+        halfTimeMix = 1.0f;
+        float swayBpm = smoothedBpm * 0.5f;
         if (isAod) {
-            swayBpm = Math.min(swayBpm, 75.0f);
+            swayBpm = Math.min(swayBpm, 65.0f);
         }
         float nodBpm = isAod ? 0f : Math.min(smoothedBpm, 190.0f);
 
