@@ -104,14 +104,13 @@ public final class RearNativeModule implements IXposedHookLoadPackage {
                                         intent.getStringExtra("previousLine"), intent.getStringExtra("nextLine"),
                                         intent.getStringExtra("translation"),
                                         intent.getBooleanExtra("lowerActive", false), cver, bpm, posMs, posRt, phraseEnergy);
-                            } else if (Intent.ACTION_USER_UNLOCKED.equals(act)
-                                    || Intent.ACTION_USER_PRESENT.equals(act)) {
+                            } else if (Intent.ACTION_USER_UNLOCKED.equals(act)) {
                                 final Context app = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
                                 IPC_EXEC.execute(() -> {
                                     syncConfigFromProvider(app);
                                     DisplayStateHub.requestCharacterReload();
                                 });
-                                XposedBridge.log("RearNative: user unlocked (" + act + "), refreshing config & assets");
+                                XposedBridge.log("RearNative: user unlocked, refreshing config & assets");
                             } else if (Intent.ACTION_POWER_CONNECTED.equals(act)) {
                                 if (DisplayStateHub.getConfig().chargingActionEnabled) {
                                     DisplayStateHub.triggerEventAction();
@@ -130,7 +129,6 @@ public final class RearNativeModule implements IXposedHookLoadPackage {
                 filter.addAction(RearConfigProvider.ACTION_MUSIC_STATE);
                 filter.addAction(Intent.ACTION_POWER_CONNECTED);
                 filter.addAction(Intent.ACTION_USER_UNLOCKED);
-                filter.addAction(Intent.ACTION_USER_PRESENT);
                 appCtx.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
                 receiverRegistered = true;
                 XposedBridge.log("RearNative: config receiver registered");
