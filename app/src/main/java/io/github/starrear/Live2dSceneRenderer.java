@@ -243,10 +243,16 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         }
 
         if (useFallback || l2dModel == null) {
-            if (retryCount < 3 && (lastRetrySec < 0.0 || (timeSeconds - lastRetrySec) >= 3.0)) {
-                lastRetrySec = timeSeconds;
-                retryCount++;
-                hotSwapCharacter(cfg);
+            if (isUserUnlockedSafe()) {
+                double retryInterval = retryCount < 5 ? 3.0 : 8.0;
+                if (lastRetrySec < 0.0 || (timeSeconds - lastRetrySec) >= retryInterval) {
+                    lastRetrySec = timeSeconds;
+                    retryCount++;
+                    errorTexDirty = true;
+                    RearNativeModule.syncConfigFromProvider(context);
+                    cfg = DisplayStateHub.getConfig();
+                    hotSwapCharacter(cfg);
+                }
             }
             if (useFallback || l2dModel == null) {
                 drawErrorFrame();
@@ -746,7 +752,16 @@ public final class Live2dSceneRenderer implements SceneRenderer {
             uploadErrorTexture();
         }
         if (errorTexId != 0) {
-            musicBackdrop.drawTextureQuad(errorTexId, 1f, 1f, -1f, false);
+            musicBackdrop.drawTextureQuad(errorTexId, 1f, 1f, 1f, false);
+        }
+    }
+
+    private boolean isUserUnlockedSafe() {
+        try {
+            android.os.UserManager um = (android.os.UserManager) context.getSystemService(Context.USER_SERVICE);
+            return um == null || um.isUserUnlocked();
+        } catch (Throwable ignored) {
+            return true;
         }
     }
 
@@ -754,23 +769,76 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         errorTexDirty = false;
         int w = Math.max(256, viewWidth);
         int h = Math.max(160, viewHeight);
+        boolean locked = !isUserUnlockedSafe();
+        boolean warmingUp = locked || retryCount < 3;
         Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         try {
             android.graphics.Canvas c = new android.graphics.Canvas(bmp);
-            c.drawColor(Color.rgb(16, 18, 28));
+
+            // Deep starry night gradient backdrop
+            android.graphics.Paint bgPaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            bgPaint.setShader(new android.graphics.LinearGradient(
+                    0f, 0f, w, h,
+                    new int[]{Color.rgb(15, 20, 38), Color.rgb(26, 30, 56), Color.rgb(18, 24, 44)},
+                    new float[]{0f, 0.55f, 1f},
+                    android.graphics.Shader.TileMode.CLAMP));
+            c.drawRect(0f, 0f, w, h, bgPaint);
+
+            // Subtle decorative stars & soft glow
+            int safeLeft = Math.round(w * (CAMERA_CUTOUT_FRACTION + 0.04f));
+            int safeRight = Math.round(w * 0.96f);
+            float cx = (safeLeft + safeRight) * 0.5f;
+            float cy = h * 0.5f;
+            android.graphics.Paint glowPaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            glowPaint.setShader(new android.graphics.RadialGradient(
+                    cx, cy, Math.max(w, h) * 0.42f,
+                    Color.argb(65, 130, 195, 255), Color.argb(0, 130, 195, 255),
+                    android.graphics.Shader.TileMode.CLAMP));
+            c.drawCircle(cx, cy, Math.max(w, h) * 0.42f, glowPaint);
+
+            android.graphics.Paint starPaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            float[][] stars = {
+                    {0.38f, 0.18f, 3.2f, 210}, {0.84f, 0.22f, 2.5f, 180},
+                    {0.44f, 0.78f, 2.2f, 160}, {0.78f, 0.76f, 3.0f, 195},
+                    {0.62f, 0.15f, 2.0f, 150}, {0.90f, 0.52f, 2.4f, 170},
+                    {0.48f, 0.28f, 1.8f, 140}, {0.72f, 0.84f, 2.1f, 155}
+            };
+            for (float[] st : stars) {
+                starPaint.setColor(Color.argb((int) st[3], 220, 238, 255));
+                c.drawCircle(w * st[0], h * st[1], st[2], starPaint);
+            }
+
+            // Title badge: StarRear
+            android.text.TextPaint titlePaint = new android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            titlePaint.setColor(Color.rgb(235, 244, 255));
+            titlePaint.setFakeBoldText(true);
+            titlePaint.setTextSize(Math.max(24f, h * 0.072f));
+            titlePaint.setTextAlign(android.graphics.Paint.Align.CENTER);
+            c.drawText("✦ 星羽背屏 ✦", cx, cy - h * 0.08f, titlePaint);
+
+            // Friendly subtitle or gentle error guide
+            String msg;
+            if (locked) {
+                msg = "等待解锁手机以同步角色资源…";
+            } else if (warmingUp) {
+                msg = "正在唤醒背屏角色…";
+            } else if (loadErrorMessage != null && !loadErrorMessage.isEmpty()) {
+                msg = loadErrorMessage;
+            } else {
+                msg = "请打开「星羽背屏」导入角色资源包";
+            }
+
             android.text.TextPaint tp = new android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-            tp.setColor(Color.rgb(255, 196, 196));
-            tp.setTextSize(Math.max(20f, h * 0.052f));
-            int padLeft = Math.round(w * (CAMERA_CUTOUT_FRACTION + 0.04f));
-            int padRight = Math.round(w * 0.04f);
-            int textW = Math.max(120, w - padLeft - padRight);
+            tp.setColor(warmingUp ? Color.rgb(188, 212, 245) : Color.rgb(255, 206, 206));
+            tp.setTextSize(Math.max(18f, h * 0.046f));
+            int textW = Math.max(140, safeRight - safeLeft);
             android.text.StaticLayout layout = android.text.StaticLayout.Builder
-                    .obtain(loadErrorMessage, 0, loadErrorMessage.length(), tp, textW)
+                    .obtain(msg, 0, msg.length(), tp, textW)
                     .setAlignment(android.text.Layout.Alignment.ALIGN_CENTER)
                     .setLineSpacing(6f, 1.15f)
                     .build();
             c.save();
-            c.translate(padLeft, Math.max(24f, (h - layout.getHeight()) * 0.5f));
+            c.translate(safeLeft, cy + h * 0.02f);
             layout.draw(c);
             c.restore();
 
