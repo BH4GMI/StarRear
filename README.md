@@ -1,6 +1,6 @@
 # StarRear
 
-小米 17 Pro 背屏（`HyperOS 3` / `Android 15`，`com.xiaomi.subscreencenter`）原生 OpenGL ES 2.0 Live2D 桌宠与音乐壁纸模块。
+小米 17 Pro 背屏（`HyperOS 3` / `Android 15`，`com.xiaomi.subscreencenter`）基于Lsposed的原生 OpenGL ES 2.0 Live2D 桌宠与音乐壁纸模块。
 
 <p align="center">
   <img src="docs/images/starrear-promo.webp" alt="StarRear 背屏实机宣传演示（双击点亮 / 拖动点按互动 / 音乐封面歌词律动 / 低功耗 AOD）" width="560" />
