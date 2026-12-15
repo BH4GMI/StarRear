@@ -203,6 +203,10 @@ public final class RearNativeModule implements IXposedHookLoadPackage {
                                 int actionMasked = intent.getIntExtra("action", 0);
                                 long eventTime = intent.getLongExtra("eventTime", android.os.SystemClock.uptimeMillis());
                                 RearGlTextureView.dispatchMirrorTouch(nx, ny, actionMasked, eventTime);
+                            } else if (RearConfigProvider.ACTION_PREVIEW_ACTION.equals(act)) {
+                                String actionName = intent.getStringExtra(RearConfigProvider.EXTRA_PREVIEW_ACTION);
+                                DisplayStateHub.triggerPreviewAction(actionName);
+                                XposedBridge.log("RearNative: preview action " + actionName);
                             } else if (RearConfigProvider.ACTION_MUSIC_STATE.equals(act)) {
                                 boolean playing = intent.getBooleanExtra("playing", false);
                                 boolean hasLyric = intent.getBooleanExtra("hasLyric", false);
@@ -239,6 +243,7 @@ public final class RearNativeModule implements IXposedHookLoadPackage {
                 filter.addAction(RearConfigProvider.ACTION_CONFIG_CHANGED);
                 filter.addAction(RearConfigProvider.ACTION_PREVIEW_SURFACE);
                 filter.addAction(RearConfigProvider.ACTION_PREVIEW_TOUCH);
+                filter.addAction(RearConfigProvider.ACTION_PREVIEW_ACTION);
                 filter.addAction(RearConfigProvider.ACTION_MUSIC_STATE);
                 filter.addAction(Intent.ACTION_POWER_CONNECTED);
                 filter.addAction(Intent.ACTION_USER_UNLOCKED);
@@ -618,18 +623,36 @@ public final class RearNativeModule implements IXposedHookLoadPackage {
     private static boolean isMainWatchfaceMamlView(View v) {
         if (v == null) return false;
         StringBuilder chain = new StringBuilder();
+        boolean inMainPanel = false;
+        boolean inWidgetParent = false;
+        boolean inOverlayPanel = false;
         android.view.ViewParent p = v.getParent();
         while (p instanceof View) {
             View pv = (View) p;
             String cn = pv.getClass().getName();
+            String id = viewIdName(pv);
             if (chain.length() > 0) chain.append(" -> ");
             chain.append(cn);
-            if (cn.contains("MainPanel")) return true;
+            if (cn.contains("MainPanel") || "main_panel".equals(id)) inMainPanel = true;
+            if ("subscreen_widget_parent".equals(id) || "widget_parent".equals(id)
+                    || "main_panel_content".equals(id)) {
+                inWidgetParent = true;
+            }
+            if (cn.contains("SmartAssistant") || cn.contains("NotificationPanel")
+                    || cn.contains("AssistantPanel") || id.contains("assistant")
+                    || id.contains("notification")) {
+                inOverlayPanel = true;
+            }
             p = pv.getParent();
         }
+        // The rear-screen overlay panels (pull-down assistant / notification shade)
+        // also host MamlViews; never take those over, otherwise the character appears
+        // inside the pull-down panel instead of replacing the wallpaper.
+        if (inOverlayPanel) return false;
+        if (inMainPanel || inWidgetParent) return true;
         // Fallback for future host layouts where the MainPanel class was renamed:
-        // accept any MamlView on a secondary/rear display, or under an obvious
-        // rear-screen container (but never preview/settings screens).
+        // accept a MamlView on a secondary display only when its parent chain looks
+        // like an obvious rear-screen container (never preview/settings screens).
         try {
             Display d = v.getDisplay();
             if (d != null && d.getDisplayId() != Display.DEFAULT_DISPLAY) return true;

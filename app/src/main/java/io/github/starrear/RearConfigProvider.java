@@ -25,6 +25,8 @@ public final class RearConfigProvider extends ContentProvider {
     public static final String EXTRA_RELOAD_CHARACTER_ASSETS = "reloadCharacterAssets";
     public static final String ACTION_PREVIEW_SURFACE = "io.github.starrear.PREVIEW_SURFACE";
     public static final String ACTION_PREVIEW_TOUCH = "io.github.starrear.PREVIEW_TOUCH";
+    public static final String ACTION_PREVIEW_ACTION = "io.github.starrear.PREVIEW_ACTION";
+    public static final String EXTRA_PREVIEW_ACTION = "actionName";
     public static final String ACTION_MUSIC_STATE = "io.github.starrear.MUSIC_STATE";
     public static final Uri URI = Uri.parse("content://" + AUTHORITY);
     public static final Uri BG_IMAGE_URI = Uri.parse("content://" + AUTHORITY + "/bg/image");

@@ -30,6 +30,8 @@ public final class DisplayStateHub {
     private static volatile int configVersion = 0;
     private static volatile int reloadToken = 0;
     private static volatile int eventActionToken = 0;
+    private static volatile int previewActionToken = 0;
+    private static volatile String previewActionName = "";
     private static final Set<Listener> listeners = new CopyOnWriteArraySet<>();
 
     private DisplayStateHub() {}
@@ -100,6 +102,22 @@ public final class DisplayStateHub {
 
     public static void triggerEventAction() {
         eventActionToken++;
+        lastInteractionMs = SystemClock.uptimeMillis();
+        notifyListeners(getEffectiveMode());
+    }
+
+    public static int getPreviewActionToken() {
+        return previewActionToken;
+    }
+
+    public static String getPreviewActionName() {
+        return previewActionName;
+    }
+
+    public static void triggerPreviewAction(String actionName) {
+        if (actionName == null || actionName.isEmpty()) return;
+        previewActionName = actionName;
+        previewActionToken++;
         lastInteractionMs = SystemClock.uptimeMillis();
         notifyListeners(getEffectiveMode());
     }

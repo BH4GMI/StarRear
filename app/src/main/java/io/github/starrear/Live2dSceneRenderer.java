@@ -135,6 +135,7 @@ public final class Live2dSceneRenderer implements SceneRenderer {
     private boolean firstFrameLogged = false;
     private int interactionIndex = 0;
     private int appliedEventToken = DisplayStateHub.getEventActionToken();
+    private int appliedPreviewActionToken = DisplayStateHub.getPreviewActionToken();
     private int lastHourlyTriggeredHour = -1;
     private long lastHourlyMinuteBucket = -1L;
     private final RearTouchGesture touchGesture = new RearTouchGesture();
@@ -332,8 +333,8 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         int eventTok = DisplayStateHub.getEventActionToken();
         if (eventTok != appliedEventToken) {
             appliedEventToken = eventTok;
-            if (pack != null && !pack.interactionActions.isEmpty()) {
-                pendingAction = pack.interactionActions.get(interactionIndex % pack.interactionActions.size());
+            if (hasUsableAction(pack)) {
+                pendingAction = pickAction(pack, cfg, interactionIndex);
                 interactionIndex++;
                 lastAutoActionSec = timeSeconds;
                 if (cfg.voiceEnabled && !pack.chargingVoice.isEmpty()) {
@@ -342,9 +343,20 @@ public final class Live2dSceneRenderer implements SceneRenderer {
             }
         }
 
+        // Settings page preview: show one specific action even if it is not selected.
+        int previewTok = DisplayStateHub.getPreviewActionToken();
+        if (previewTok != appliedPreviewActionToken) {
+            appliedPreviewActionToken = previewTok;
+            String previewAction = DisplayStateHub.getPreviewActionName();
+            if (previewAction != null && !previewAction.isEmpty()) {
+                pendingAction = previewAction;
+                lastAutoActionSec = timeSeconds;
+            }
+        }
+
         // Hourly chime easter egg (minute-bucket cached: zero per-frame Calendar GC)
         if (cfg.hourlyActionEnabled
-                && pack != null && !pack.interactionActions.isEmpty()
+                && hasUsableAction(pack)
                 && (mode == DisplayStateHub.RenderMode.ACTIVE || mode == DisplayStateHub.RenderMode.IDLE)) {
             long minBucket = System.currentTimeMillis() / 60000L;
             if (minBucket != lastHourlyMinuteBucket) {
@@ -355,7 +367,7 @@ public final class Live2dSceneRenderer implements SceneRenderer {
                 if (minute == 0 && hour != lastHourlyTriggeredHour) {
                     lastHourlyTriggeredHour = hour;
                     if (pendingAction == null) {
-                        pendingAction = pack.interactionActions.get(interactionIndex % pack.interactionActions.size());
+                        pendingAction = pickAction(pack, cfg, interactionIndex);
                         interactionIndex++;
                         lastAutoActionSec = timeSeconds;
                     }
@@ -366,13 +378,13 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         // Timed idle interaction while rear display is awake.
         if (cfg.idleActionEnabled
                 && (mode == DisplayStateHub.RenderMode.ACTIVE || mode == DisplayStateHub.RenderMode.IDLE)
-                && pack != null && !pack.interactionActions.isEmpty()) {
+                && hasUsableAction(pack)) {
             if (lastAutoActionSec < 0.0) {
                 lastAutoActionSec = timeSeconds;
             } else if ((timeSeconds - lastAutoActionSec) >= cfg.idleActionIntervalSec) {
                 lastAutoActionSec = timeSeconds;
                 if (pendingAction == null) {
-                    pendingAction = pack.interactionActions.get(interactionIndex % pack.interactionActions.size());
+                    pendingAction = pickAction(pack, cfg, interactionIndex);
                     interactionIndex++;
                 }
             }
@@ -639,7 +651,8 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         }
         earlyTapModel = earlyTapSecond ? l2dModel2 : l2dModel;
         CharacterPack targetPack = earlyTapSecond ? pack2 : pack;
-        earlyTapAction = pickAllInteractionAction(targetPack, earlyTapSecond ? interactionIndex2 : interactionIndex);
+        earlyTapAction = pickAction(targetPack, cfg,
+                earlyTapSecond ? interactionIndex2 : interactionIndex);
         earlyTap = tap;
 
         if (earlyTapAction != null) earlyTapModel.startEarlyTapAction(earlyTapAction);
@@ -704,17 +717,42 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         }
     }
 
-    private static String pickAllInteractionAction(CharacterPack p, int seq) {
+    private static boolean hasUsableAction(CharacterPack p) {
+        if (p == null) return false;
+        if (!p.interactionActions.isEmpty()) return true;
+        for (String group : p.motions.keySet()) {
+            if (group != null && !group.isEmpty()
+                    && !group.equals(p.idleGroup) && !group.startsWith("idle")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String pickAction(CharacterPack p, RearConfig cfg, int seq) {
         if (p == null) return null;
-        List<String> pool = new ArrayList<>(p.interactionActions);
+        List<String> all = new ArrayList<>();
         for (String group : p.motions.keySet()) {
             if (group == null || group.isEmpty()) continue;
             if (group.equals(p.idleGroup) || group.startsWith("idle")) continue;
-            if (!pool.contains(group)) {
-                pool.add(group);
-            }
+            if (!all.contains(group)) all.add(group);
         }
-        if (pool.isEmpty()) return null;
+        if (all.isEmpty()) return null;
+        String selected = cfg != null ? cfg.selectedActions : "*";
+        List<String> pool = new ArrayList<>();
+        if (selected == null || selected.isEmpty() || "*".equals(selected)) {
+            pool.addAll(all);
+        } else {
+            java.util.HashSet<String> set = new java.util.HashSet<>();
+            for (String part : selected.split(",")) {
+                String t = part.trim();
+                if (!t.isEmpty()) set.add(t);
+            }
+            for (String action : all) {
+                if (set.contains(action)) pool.add(action);
+            }
+            if (pool.isEmpty()) pool.addAll(all);
+        }
         return pool.get(Math.abs(seq) % pool.size());
     }
 

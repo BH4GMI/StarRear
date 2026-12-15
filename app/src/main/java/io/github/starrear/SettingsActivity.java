@@ -105,6 +105,8 @@ public final class SettingsActivity extends Activity {
     private static final int PAGE_VOICE = 10;
     private static final int PAGE_WAVE = 11;
     private static final int PAGE_SETTINGS = 12;
+    private static final int PAGE_ONBOARDING = 13;
+    private static final int PAGE_ACTION = 14;
 
     private static final int COLOR_TARGET_BG_START = 0;
     private static final int COLOR_TARGET_BG_END = 1;
@@ -130,7 +132,7 @@ public final class SettingsActivity extends Activity {
     private final float[] editorHsv = new float[]{220f, 0.65f, 0.30f};
     private boolean badgeEditingTime = false;
     private int editSlot = 0; // 0 = Role 1, 1 = Role 2
-    private String selectedBandFilter = "全部";
+    private String selectedBandFilter = "";
     private String selectedMemberKey = "";
     private boolean showingCostumes = false;
     private boolean updatingUi = false;
@@ -159,6 +161,8 @@ public final class SettingsActivity extends Activity {
     private LinearLayout pageColorEditor;
     private LinearLayout pageDuo;
     private LinearLayout pageVoice;
+    private LinearLayout pageOnboarding;
+    private LinearLayout pageAction;
 
     // Preview & Home summaries
     private LinearLayout previewSlot;
@@ -172,6 +176,7 @@ public final class SettingsActivity extends Activity {
     private TextView sumBadge;
     private TextView sumVoice;
     private TextView sumInteraction;
+    private TextView sumAction;
     private TextView sumPower;
     private TextView valMotionAmplitude;
     private SeekBar seekMotionAmplitude;
@@ -263,6 +268,7 @@ public final class SettingsActivity extends Activity {
 
     // Character picker container
     private LinearLayout characterListContainer;
+    private LinearLayout actionListContainer;
 
     // Framing controls
     private TextView valScale;
@@ -348,13 +354,8 @@ public final class SettingsActivity extends Activity {
         handler.postDelayed(pollRunnable, 400L);
         long installTime = currentInstallTime();
         boolean promptedThisInstall = prefs.getLong(PREF_LAST_INSTALL_PROMPT, 0L) == installTime;
-        if (installTime > 0L && (!promptedThisInstall
-                || !prefs.getBoolean(PREF_FIRST_LAUNCH_HOST_DETAILS, false))) {
-            prefs.edit()
-                    .putBoolean(PREF_FIRST_LAUNCH_HOST_DETAILS, true)
-                    .putLong(PREF_LAST_INSTALL_PROMPT, installTime)
-                    .apply();
-            handler.postDelayed(this::openFirstLaunchHostDetails, 350L);
+        if (installTime > 0L && !promptedThisInstall) {
+            switchToPage(PAGE_ONBOARDING, false);
         } else {
             handler.postDelayed(this::maybeShowFirstRunImportGuide, 600L);
         }
@@ -368,16 +369,16 @@ public final class SettingsActivity extends Activity {
         }
     }
 
-    private boolean pendingFirstLaunchReturn = false;
-
-    private void openFirstLaunchHostDetails() {
-        if (isFinishing() || isDestroyed()) return;
-        if (openHostAppDetails()) {
-            pendingFirstLaunchReturn = true;
-            Toast.makeText(this, "请在背屏应用信息页点击「结束运行」重启宿主，再重新点亮背屏", Toast.LENGTH_LONG).show();
-        } else {
-            handler.postDelayed(this::maybeShowFirstRunImportGuide, 600L);
+    /** Dismisses the first-launch guide and marks it handled for this install. */
+    private void dismissOnboarding() {
+        prefs.edit()
+                .putBoolean(PREF_FIRST_LAUNCH_HOST_DETAILS, true)
+                .putLong(PREF_LAST_INSTALL_PROMPT, currentInstallTime())
+                .apply();
+        if (currentPage == PAGE_ONBOARDING) {
+            switchToPage(PAGE_HOME, true);
         }
+        handler.postDelayed(this::maybeShowFirstRunImportGuide, 350L);
     }
 
     private boolean firstRunGuideShown = false;
@@ -420,10 +421,6 @@ public final class SettingsActivity extends Activity {
             broadcastConfigUpdate();
         }
         handler.postDelayed(pollRunnable, 400L);
-        if (pendingFirstLaunchReturn) {
-            pendingFirstLaunchReturn = false;
-            handler.postDelayed(this::maybeShowFirstRunImportGuide, 600L);
-        }
     }
 
     @Override
@@ -451,7 +448,9 @@ public final class SettingsActivity extends Activity {
     @SuppressWarnings("deprecation")
     @Override
     public void onBackPressed() {
-        if (currentPage == PAGE_COLOR_EDITOR) {
+        if (currentPage == PAGE_ONBOARDING) {
+            dismissOnboarding();
+        } else if (currentPage == PAGE_COLOR_EDITOR) {
             switchToPage(colorReturnPage, true);
         } else if (currentPage == PAGE_CHARACTER && showingCostumes) {
             showingCostumes = false;
@@ -599,6 +598,8 @@ public final class SettingsActivity extends Activity {
         pageVoice = buildVoicePage();
         pageInteraction = buildInteractionPage();
         pagePower = buildPowerPage();
+        pageOnboarding = buildOnboardingPage();
+        pageAction = buildActionPage();
 
         pagesHost.addView(pageHome);
         pagesHost.addView(pageCharacter);
@@ -611,8 +612,96 @@ public final class SettingsActivity extends Activity {
         pagesHost.addView(pageVoice);
         pagesHost.addView(pageInteraction);
         pagesHost.addView(pagePower);
+        pagesHost.addView(pageOnboarding);
+        pagesHost.addView(pageAction);
 
         setContentView(rootLayout);
+    }
+
+    private LinearLayout buildOnboardingPage() {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+
+        TextView heroTitle = new TextView(this);
+        heroTitle.setText("欢迎使用 StarRear");
+        heroTitle.setTextColor(COLOR_TEXT);
+        heroTitle.setTextSize(22f);
+        heroTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        heroTitle.setPadding(dp(6), dp(10), dp(6), dp(6));
+        page.addView(heroTitle);
+
+        TextView heroDesc = new TextView(this);
+        heroDesc.setText("完成下面的步骤后，角色会替换背屏原版壁纸，并接管长按与互动。");
+        heroDesc.setTextColor(COLOR_SUB);
+        heroDesc.setTextSize(13f);
+        heroDesc.setLineSpacing(dp(3), 1f);
+        heroDesc.setPadding(dp(6), 0, dp(6), dp(6));
+        page.addView(heroDesc);
+
+        page.addView(sectionTitle("首次使用步骤"));
+        LinearLayout stepsCard = createCard();
+        addGuideStep(stepsCard, "1", "启用 LSPosed 模块并授权作用域",
+                "在 LSPosed 中启用 StarRear，并勾选「背屏中心」(com.xiaomi.subscreencenter)");
+        addDivider(stepsCard);
+        addGuideStep(stepsCard, "2", "重启背屏宿主",
+                "打开背屏应用详情页，点击「结束运行」；也可稍后在「设置」中操作");
+        addDivider(stepsCard);
+        addGuideStep(stepsCard, "3", "点亮背屏",
+                "重新点亮背屏后即可看到角色替换原版壁纸");
+        page.addView(stepsCard, cardLp());
+
+        page.addView(sectionTitle("快捷入口（可选）"));
+        TextView openDetailsBtn = makeActionBtn("打开背屏应用详情页", BG_CARD_ALT);
+        openDetailsBtn.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            openHostAppDetails();
+        });
+        page.addView(openDetailsBtn, cardLp());
+
+        TextView startBtn = makeActionBtn("进入 StarRear", COLOR_ACCENT);
+        startBtn.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            dismissOnboarding();
+        });
+        page.addView(startBtn, cardLp());
+
+        page.addView(makeHint("「打开背屏应用详情页」只是快捷按钮，不会自动跳转。你也可以直接进入 StarRear，稍后在「设置 → 环境与宿主管理」中重启宿主。"));
+        return page;
+    }
+
+    private void addGuideStep(LinearLayout parent, String number, String title, String desc) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(dp(18), dp(14), dp(18), dp(14));
+
+        TextView badge = new TextView(this);
+        badge.setText(number);
+        badge.setTextColor(COLOR_TEXT);
+        badge.setTextSize(13f);
+        badge.setTypeface(Typeface.DEFAULT_BOLD);
+        badge.setGravity(Gravity.CENTER);
+        badge.setBackground(pillDrawable(COLOR_ACCENT, dp(15)));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(28), dp(28));
+        blp.rightMargin = dp(12);
+        row.addView(badge, blp);
+
+        LinearLayout copy = new LinearLayout(this);
+        copy.setOrientation(LinearLayout.VERTICAL);
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextColor(COLOR_TEXT);
+        t.setTextSize(15f);
+        copy.addView(t);
+        TextView d = new TextView(this);
+        d.setText(desc);
+        d.setTextColor(COLOR_SUB);
+        d.setTextSize(12f);
+        d.setLineSpacing(dp(2), 1f);
+        d.setPadding(0, dp(3), 0, 0);
+        copy.addView(d);
+        row.addView(copy, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        parent.addView(row);
     }
 
     private LinearLayout buildHomePage() {
@@ -633,7 +722,7 @@ public final class SettingsActivity extends Activity {
         showAdvancedOptions = prefs.getBoolean(PREF_SHOW_ADVANCED, true);
         advancedHomeViews.clear();
 
-        page.addView(sectionTitle("角色与构图"));
+        page.addView(sectionTitle("角色与画面"));
         LinearLayout cardRole = createCard();
         sumCharacter = new TextView(this);
         addNavRow(cardRole, "角色与服装", "按乐队与成员切换背屏 Live2D 造型", sumCharacter, new View.OnClickListener() {
@@ -660,6 +749,16 @@ public final class SettingsActivity extends Activity {
             }
         });
         advancedHomeViews.add(cardRole.getChildAt(cardRole.getChildCount() - 1));
+        addDivider(cardRole);
+        advancedHomeViews.add(cardRole.getChildAt(cardRole.getChildCount() - 1));
+        sumBadge = new TextView(this);
+        addNavRow(cardRole, "名字 / 时间框", "在背屏显示角色名与实时时钟", sumBadge, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                switchToPage(PAGE_BADGE);
+            }
+        });
+        advancedHomeViews.add(cardRole.getChildAt(cardRole.getChildCount() - 1));
         page.addView(cardRole, cardLp());
 
         page.addView(sectionTitle("背景与音乐"));
@@ -679,16 +778,6 @@ public final class SettingsActivity extends Activity {
                 switchToPage(PAGE_WAVE);
             }
         });
-        addDivider(cardScene);
-        advancedHomeViews.add(cardScene.getChildAt(cardScene.getChildCount() - 1));
-        sumBadge = new TextView(this);
-        addNavRow(cardScene, "名字 / 时间框", "在背屏显示角色名与实时时钟", sumBadge, new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                switchToPage(PAGE_BADGE);
-            }
-        });
-        advancedHomeViews.add(cardScene.getChildAt(cardScene.getChildCount() - 1));
         page.addView(cardScene, cardLp());
 
         // Quick Solid Color Swatches + Live Rainbow Color Picker shortcut
@@ -786,7 +875,7 @@ public final class SettingsActivity extends Activity {
 
         page.addView(sectionTitle("系统与高级"));
         LinearLayout cardSystem = createCard();
-        addNavRow(cardSystem, "环境与宿主管理", "Root 重载背屏宿主、权限体检与恢复默认", new TextView(this), new View.OnClickListener() {
+        addNavRow(cardSystem, "环境与宿主管理", "模块开关、权限体检、重载宿主与恢复默认", new TextView(this), new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 switchToPage(PAGE_SETTINGS);
@@ -836,10 +925,11 @@ public final class SettingsActivity extends Activity {
     private TextView sectionTitle(String title) {
         TextView heading = new TextView(this);
         heading.setText(title);
-        heading.setTextSize(13);
+        heading.setTextSize(13f);
         heading.setTextColor(COLOR_SUB);
         heading.setTypeface(Typeface.DEFAULT_BOLD);
-        heading.setPadding(dp(4), dp(8), dp(4), dp(7));
+        heading.setLetterSpacing(0.04f);
+        heading.setPadding(dp(6), dp(14), dp(6), dp(8));
         heading.setAccessibilityHeading(true);
         return heading;
     }
@@ -848,10 +938,11 @@ public final class SettingsActivity extends Activity {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
 
+        page.addView(sectionTitle("模块控制"));
         LinearLayout rootActionsCard = createCard();
         toggleDisableModule = addSwitchRow(rootActionsCard,
                 "关闭模块（恢复原版壁纸）",
-                "开启后不再接管背屏，回到系统原版壁纸与长按行为；关闭后重新启用 StarRear",
+                "打开后恢复系统原版壁纸与长按行为，关闭后 StarRear 重新接管背屏",
                 new HyperToggle.OnCheckedChangeListener() {
                     @Override
                     public void onCheckedChanged(boolean checked) {
@@ -867,28 +958,25 @@ public final class SettingsActivity extends Activity {
             updatingUi = false;
         }
         addDivider(rootActionsCard);
-        addNavRow(rootActionsCard, "一键重载背屏宿主", "更新模块或异常时重启 com.xiaomi.subscreencenter", new TextView(this),
+        addNavRow(rootActionsCard, "一键重载背屏宿主", "重启背屏宿主，更新模块后生效", new TextView(this),
                 v -> reloadSubscreenHostAsync());
         page.addView(rootActionsCard, cardLp());
 
-        page.addView(sectionTitle("环境体检与快捷授权"));
+        page.addView(sectionTitle("环境体检"));
         LinearLayout envCard = createCard();
         envLspText = new TextView(this);
         addNavRow(envCard, "LSPosed 模块状态", "需启用模块并勾选「背屏中心」作用域", envLspText,
                 v -> showLsposedGuideDialog());
         addDivider(envCard);
-        addNavRow(envCard, "重启背屏服务（强行停止）", "打开背屏系统应用详情页，点击「强行停止」生效", new TextView(this),
-                v -> openHostAppDetails());
-        addDivider(envCard);
         envNotifText = new TextView(this);
-        addNavRow(envCard, "通知使用权（歌词同步）", "用于识别音乐播放状态与实时歌词", envNotifText, v -> {
+        addNavRow(envCard, "通知使用权", "用于识别音乐播放状态、同步歌词", envNotifText, v -> {
             try {
                 startActivity(new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"));
             } catch (Throwable ignored) {}
         });
         addDivider(envCard);
         envBatteryText = new TextView(this);
-        addNavRow(envCard, "电池优化白名单", "防止 HyperOS 后台休眠导致歌词重连变慢", envBatteryText, v -> {
+        addNavRow(envCard, "电池优化白名单", "防止后台休眠导致歌词重连变慢", envBatteryText, v -> {
             try {
                 Intent intent = new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
                 intent.setData(Uri.parse("package:" + getPackageName()));
@@ -902,10 +990,16 @@ public final class SettingsActivity extends Activity {
         addDivider(envCard);
         envPackCountText = new TextView(this);
         addNavRow(envCard, "本地角色包", "可在角色页导入 .zip 扩展角色", envPackCountText, v -> switchToPage(PAGE_CHARACTER));
-        addDivider(envCard);
-        addNavRow(envCard, "刷新背屏资源", "通知背屏按需加载已导入的角色、语音和背景", new TextView(this),
-                v -> notifyHostReloadAssets());
         page.addView(envCard, cardLp());
+
+        page.addView(sectionTitle("快捷操作"));
+        LinearLayout actionCard = createCard();
+        addNavRow(actionCard, "重启背屏服务（强行停止）", "打开背屏应用详情页，点击「结束运行」", new TextView(this),
+                v -> openHostAppDetails());
+        addDivider(actionCard);
+        addNavRow(actionCard, "刷新背屏资源", "通知背屏按需加载已导入的角色、语音和背景", new TextView(this),
+                v -> notifyHostReloadAssets());
+        page.addView(actionCard, cardLp());
 
         page.addView(sectionTitle("诊断信息"));
         LinearLayout diagCard = createCard();
@@ -921,9 +1015,6 @@ public final class SettingsActivity extends Activity {
         addDivider(diagCard);
         addNavRow(diagCard, "分享诊断信息", "直接通过系统分享发送诊断文本", new TextView(this),
                 v -> shareDiagnosticsText());
-        addDivider(diagCard);
-        addNavRow(diagCard, "打开背屏应用详情页（结束运行）", "无 Root 重启背屏宿主使其加载模块", new TextView(this),
-                v -> openHostAppDetails());
         page.addView(diagCard, cardLp());
 
         TextView resetBtn = new TextView(this);
@@ -1311,6 +1402,7 @@ public final class SettingsActivity extends Activity {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
 
+        page.addView(sectionTitle("播放设置"));
         LinearLayout card1 = createCard();
         toggleVoiceEnabled = addSwitchRow(card1, "点击与彩蛋语音", "轻点角色或插线充电时播放角色原声（AOD 自动静音）",
                 new HyperToggle.OnCheckedChangeListener() {
@@ -1324,7 +1416,7 @@ public final class SettingsActivity extends Activity {
         addDivider(card1);
         LinearLayout modeBox = new LinearLayout(this);
         modeBox.setOrientation(LinearLayout.VERTICAL);
-        modeBox.setPadding(dp(18), dp(14), dp(18), dp(16));
+        modeBox.setPadding(dp(18), dp(14), dp(18), dp(14));
         TextView mTitle = new TextView(this);
         mTitle.setText("播放方式");
         mTitle.setTextColor(COLOR_TEXT);
@@ -1359,7 +1451,8 @@ public final class SettingsActivity extends Activity {
         card1.addView(modeBox);
         page.addView(card1, cardLp());
 
-        page.addView(makeHint("当前角色可用原声语音（点击试听并设为固定语音）："));
+        page.addView(sectionTitle("当前角色语音"));
+        page.addView(makeHint("点击试听并设为固定语音；轻点角色或充电时播放。"));
         voiceListContainer = createCard();
         page.addView(voiceListContainer, cardLp());
         return page;
@@ -1383,6 +1476,7 @@ public final class SettingsActivity extends Activity {
 
         page.addView(makeHint("此页上方预览用于编辑构图。单指移动角色，双指缩放，双击复原。返回画面页可测试角色互动。"));
 
+        page.addView(sectionTitle("构图参数"));
         LinearLayout card = createCard();
         valScale = new TextView(this);
         seekScale = addStepSliderRow(card, "人物大小", valScale,
@@ -1436,6 +1530,7 @@ public final class SettingsActivity extends Activity {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
 
+        page.addView(sectionTitle("背景类型"));
         // Mode segmented bar
         LinearLayout segCard = createCard();
         segCard.setPadding(dp(10), dp(12), dp(10), dp(12));
@@ -1455,6 +1550,22 @@ public final class SettingsActivity extends Activity {
         segRow.addView(bgTabVideo, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         segCard.addView(segRow);
         page.addView(segCard, cardLp());
+
+        // Background brightness card (shared across all background modes)
+        LinearLayout bgBrightCard = createCard();
+        valBgBright = new TextView(this);
+        seekBgBright = addSliderRow(bgBrightCard, "背景亮度", valBgBright, 70, false); // 30..100
+        seekBgBright.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                if (!fromUser || updatingUi) return;
+                draftConfig = draftConfig.toBuilder().bgBrightness((30 + progress) / 100f).build();
+                syncUiFromConfig();
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStopTrackingTouch(SeekBar sb) {}
+        });
+        page.addView(bgBrightCard, cardLp());
 
         // Section 1: Solid color
         bgColorSection = createCard();
@@ -1490,7 +1601,7 @@ public final class SettingsActivity extends Activity {
         addDivider(bgGradientSection);
         LinearLayout angBox = new LinearLayout(this);
         angBox.setOrientation(LinearLayout.VERTICAL);
-        angBox.setPadding(dp(18), dp(14), dp(18), dp(16));
+        angBox.setPadding(dp(18), dp(14), dp(18), dp(14));
         TextView angTitle = new TextView(this);
         angTitle.setText("渐变方向");
         angTitle.setTextColor(COLOR_TEXT);
@@ -1522,7 +1633,7 @@ public final class SettingsActivity extends Activity {
         bgImageSection = createCard();
         LinearLayout imgPickBox = new LinearLayout(this);
         imgPickBox.setOrientation(LinearLayout.VERTICAL);
-        imgPickBox.setPadding(dp(18), dp(16), dp(18), dp(14));
+        imgPickBox.setPadding(dp(18), dp(14), dp(18), dp(14));
         TextView pickImgBtn = makeActionBtn("从相册选择背景图片", COLOR_ACCENT);
         pickImgBtn.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -1554,11 +1665,11 @@ public final class SettingsActivity extends Activity {
         addDivider(bgBlurCard);
         bgBlurStrengthRow = new LinearLayout(this);
         bgBlurStrengthRow.setOrientation(LinearLayout.VERTICAL);
-        bgBlurStrengthRow.setPadding(dp(18), dp(12), dp(18), dp(16));
+        bgBlurStrengthRow.setPadding(dp(18), dp(12), dp(18), dp(14));
         TextView blurTitle = new TextView(this);
         blurTitle.setText("模糊强度");
         blurTitle.setTextColor(COLOR_TEXT);
-        blurTitle.setTextSize(14f);
+        blurTitle.setTextSize(15f);
         blurTitle.setPadding(0, 0, 0, dp(8));
         bgBlurStrengthRow.addView(blurTitle);
         LinearLayout blurBtns = new LinearLayout(this);
@@ -1577,7 +1688,7 @@ public final class SettingsActivity extends Activity {
         bgVideoSection = createCard();
         LinearLayout vidPickBox = new LinearLayout(this);
         vidPickBox.setOrientation(LinearLayout.VERTICAL);
-        vidPickBox.setPadding(dp(18), dp(16), dp(18), dp(16));
+        vidPickBox.setPadding(dp(18), dp(14), dp(18), dp(14));
         TextView pickVidBtn = makeActionBtn("从相册选择背景视频", COLOR_ACCENT);
         pickVidBtn.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -1595,22 +1706,6 @@ public final class SettingsActivity extends Activity {
         bgVideoSection.addView(vidPickBox);
         page.addView(bgVideoSection, cardLp());
 
-        // Background brightness card (shared across all background modes)
-        LinearLayout bgBrightCard = createCard();
-        valBgBright = new TextView(this);
-        seekBgBright = addSliderRow(bgBrightCard, "背景亮度", valBgBright, 70, false); // 30..100
-        seekBgBright.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
-                if (!fromUser || updatingUi) return;
-                draftConfig = draftConfig.toBuilder().bgBrightness((30 + progress) / 100f).build();
-                syncUiFromConfig();
-            }
-            @Override public void onStartTrackingTouch(SeekBar sb) {}
-            @Override public void onStopTrackingTouch(SeekBar sb) {}
-        });
-        page.addView(bgBrightCard, cardLp());
-
         page.addView(makeHint("纯色与渐变由 GPU 着色器直接渲染，零纹理内存占用；视频在 AOD 暗屏态自动暂停省电。"));
         return page;
     }
@@ -1619,6 +1714,7 @@ public final class SettingsActivity extends Activity {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
 
+        page.addView(sectionTitle("音乐数据源"));
         // Music wallpaper & lyric data source onboarding card
         LinearLayout sourceCard = createCard();
         musicSourceStatus = new TextView(this);
@@ -1635,6 +1731,7 @@ public final class SettingsActivity extends Activity {
         page.addView(sourceCard, cardLp());
         page.addView(makeHint("使用方式：点击上方授权“通知使用权”，并在网易云音乐 / QQ音乐 / 酷狗等 App 设置中开启「状态栏歌词」。播放音乐时将自动切换为模糊封面音乐壁纸 + 两行交错背景歌词，并自动忽略哔哩哔哩等视频声音。"));
 
+        page.addView(sectionTitle("音波与颜色"));
         LinearLayout waveCard = createCard();
         toggleWave = addSwitchRow(waveCard, "音波律动", "播放音乐时显示频谱与节拍摇摆，AOD 下采用低帧率律动",
                 new HyperToggle.OnCheckedChangeListener() {
@@ -1664,6 +1761,7 @@ public final class SettingsActivity extends Activity {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
 
+        page.addView(sectionTitle("显示开关"));
         LinearLayout swCard = createCard();
         toggleBadgeName = addSwitchRow(swCard, "显示角色名字框", "在画面中叠加胶囊名字标签",
                 new HyperToggle.OnCheckedChangeListener() {
@@ -1687,6 +1785,7 @@ public final class SettingsActivity extends Activity {
         page.addView(swCard, cardLp());
 
         // Tabs: Name badge vs Time badge
+        page.addView(sectionTitle("编辑对象"));
         LinearLayout tabRow = new LinearLayout(this);
         tabRow.setOrientation(LinearLayout.HORIZONTAL);
         badgeTabNameBtn = makeActionBtn("编辑名字框", COLOR_ACCENT);
@@ -1711,7 +1810,10 @@ public final class SettingsActivity extends Activity {
         tLp1.rightMargin = dp(8);
         tabRow.addView(badgeTabNameBtn, tLp1);
         tabRow.addView(badgeTabTimeBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        page.addView(tabRow, cardLp());
+        LinearLayout tabCard = createCard();
+        tabCard.setPadding(dp(10), dp(10), dp(10), dp(10));
+        tabCard.addView(tabRow);
+        page.addView(tabCard, cardLp());
 
         // Name badge editor
         badgeNameEditorBox = createCard();
@@ -1930,6 +2032,19 @@ public final class SettingsActivity extends Activity {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
 
+        page.addView(sectionTitle("动作设置"));
+        LinearLayout actionCard = createCard();
+        sumAction = new TextView(this);
+        addNavRow(actionCard, "角色动作", "选择点击、定时与彩蛋触发时播放的动作", sumAction,
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        switchToPage(PAGE_ACTION);
+                    }
+                });
+        page.addView(actionCard, cardLp());
+
+        page.addView(sectionTitle("触摸互动"));
         LinearLayout card1 = createCard();
         toggleTouchAction = addSwitchRow(card1, "点击互动", "轻点背屏角色时触发动作与表情",
                 new HyperToggle.OnCheckedChangeListener() {
@@ -1954,6 +2069,7 @@ public final class SettingsActivity extends Activity {
                 });
         page.addView(card1, cardLp());
 
+        page.addView(sectionTitle("定时动作"));
         LinearLayout card2 = createCard();
         toggleIdleAction = addSwitchRow(card2, "定时待机动作", "亮屏期间每隔固定时间自动播放一个动作",
                 new HyperToggle.OnCheckedChangeListener() {
@@ -1970,6 +2086,7 @@ public final class SettingsActivity extends Activity {
         rowIdleInterval = (LinearLayout) seekIdleInterval.getParent();
         page.addView(card2, cardLp());
 
+        page.addView(sectionTitle("彩蛋与防误触"));
         LinearLayout card3 = createCard();
         toggleChargingAction = addSwitchRow(card3, "插线充电彩蛋", "接入电源时自动触发一次角色动作与表情",
                 new HyperToggle.OnCheckedChangeListener() {
@@ -2005,10 +2122,21 @@ public final class SettingsActivity extends Activity {
         return page;
     }
 
+    private LinearLayout buildActionPage() {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+
+        page.addView(makeHint("动作来自当前角色资源包，默认全选；可多选，取消勾选的动作不会在点击、定时待机、整点报时与充电彩蛋中出现。点「预览」可在上方背屏镜像查看效果。"));
+        actionListContainer = createCard();
+        page.addView(actionListContainer, cardLp());
+        return page;
+    }
+
     private LinearLayout buildPowerPage() {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
 
+        page.addView(sectionTitle("省电策略"));
         LinearLayout card1 = createCard();
         toggleSmartPower = addSwitchRow(card1, "智能省电降频", "亮屏无触摸 5 秒后自动降至静止帧率",
                 new HyperToggle.OnCheckedChangeListener() {
@@ -2031,6 +2159,7 @@ public final class SettingsActivity extends Activity {
                 });
         page.addView(card1, cardLp());
 
+        page.addView(sectionTitle("渲染帧率"));
         LinearLayout card2 = createCard();
         valActiveFps = new TextView(this);
         seekActiveFps = addSliderRow(card2, "亮屏互动帧率", valActiveFps, 45, false); // 15..60
@@ -2044,7 +2173,7 @@ public final class SettingsActivity extends Activity {
 
         page.addView(card2, cardLp());
 
-        page.addView(makeHint("高级选项"));
+        page.addView(sectionTitle("AOD 与调试"));
         LinearLayout advCard = createCard();
         valAodBgBright = new TextView(this);
         seekAodBgBright = addSliderRow(advCard, "AOD 背景亮度", valAodBgBright, 80, false); // 5..85
@@ -2134,7 +2263,7 @@ public final class SettingsActivity extends Activity {
         currentPage = page;
         boolean showPreview = (page == PAGE_HOME || page == PAGE_CHARACTER || page == PAGE_DUO
                 || page == PAGE_FRAMING || page == PAGE_BACKGROUND || page == PAGE_BADGE
-                || page == PAGE_COLOR_EDITOR || page == PAGE_WAVE);
+                || page == PAGE_COLOR_EDITOR || page == PAGE_WAVE || page == PAGE_ACTION);
         previewSlot.setVisibility(showPreview ? View.VISIBLE : View.GONE);
         updatePreviewScrollInset();
         previewCard.setFramingMode(page == PAGE_FRAMING);
@@ -2153,6 +2282,8 @@ public final class SettingsActivity extends Activity {
         pageInteraction.setVisibility(page == PAGE_INTERACTION ? View.VISIBLE : View.GONE);
         pagePower.setVisibility(page == PAGE_POWER ? View.VISIBLE : View.GONE);
         if (pageSettings != null) pageSettings.setVisibility(page == PAGE_SETTINGS ? View.VISIBLE : View.GONE);
+        if (pageOnboarding != null) pageOnboarding.setVisibility(page == PAGE_ONBOARDING ? View.VISIBLE : View.GONE);
+        if (pageAction != null) pageAction.setVisibility(page == PAGE_ACTION ? View.VISIBLE : View.GONE);
 
         View activePage = pageHome;
         switch (page) {
@@ -2208,6 +2339,15 @@ public final class SettingsActivity extends Activity {
                 }
                 activePage = pageSettings;
                 refreshEnvDiagnostics();
+                break;
+            case PAGE_ONBOARDING:
+                topTitle.setText("开始使用");
+                activePage = pageOnboarding;
+                break;
+            case PAGE_ACTION:
+                topTitle.setText("角色动作");
+                activePage = pageAction;
+                rebuildActionList();
                 break;
             case PAGE_HOME:
             default:
@@ -2290,6 +2430,9 @@ public final class SettingsActivity extends Activity {
                     : "已关闭");
             sumInteraction.setText((draftConfig.touchActionEnabled ? "点击开" : "点击关")
                     + " · " + (draftConfig.chargingActionEnabled ? "充电开" : "充电关"));
+            if (sumAction != null) {
+                sumAction.setText(formatActionSummary(draftConfig.selectedActions));
+            }
             sumPower.setText(draftConfig.dimFreeze
                     ? (draftConfig.activeFps + " / " + draftConfig.idleFps + " / 冻结")
                     : (draftConfig.activeFps + " / " + draftConfig.idleFps + " / " + draftConfig.aodFps + " fps"));
@@ -2444,6 +2587,7 @@ public final class SettingsActivity extends Activity {
             setSliderRowEnabled(rowIdleFps, seekIdleFps, draftConfig.smartPower);
 
             if (currentPage == PAGE_CHARACTER) rebuildCharacterPickerList();
+            if (currentPage == PAGE_ACTION) rebuildActionList();
         } finally {
             updatingUi = false;
         }
@@ -2578,11 +2722,24 @@ public final class SettingsActivity extends Activity {
             int filterScrollX = bandFilterScroll.getScrollX();
             bandFilterRow.removeAllViews();
             List<String> bands = new ArrayList<>();
-            bands.add("全部");
             for (CharacterPack.Summary s : characters) {
                 if (!bands.contains(s.band)) bands.add(s.band);
             }
-            if (!bands.contains(selectedBandFilter)) selectedBandFilter = "全部";
+            if (!bands.contains(selectedBandFilter)) {
+                String targetId = (editSlot == 1 && draftConfig.duoEnabled)
+                        ? draftConfig.secondCharacter
+                        : draftConfig.activeCharacter;
+                String targetBand = null;
+                for (CharacterPack.Summary s : characters) {
+                    if (s.id.equals(targetId)) {
+                        targetBand = s.band;
+                        break;
+                    }
+                }
+                selectedBandFilter = (targetBand != null && bands.contains(targetBand))
+                        ? targetBand
+                        : (bands.isEmpty() ? "" : bands.get(0));
+            }
             for (int i = 0; i < bands.size(); i++) {
                 final String bName = bands.get(i);
                 boolean active = bName.equals(selectedBandFilter);
@@ -2626,7 +2783,7 @@ public final class SettingsActivity extends Activity {
         java.util.LinkedHashMap<String, String> memberBands = new java.util.LinkedHashMap<>();
         String activeMemberKey = "";
         for (CharacterPack.Summary s : characters) {
-            if (!showingCostumes && !"全部".equals(selectedBandFilter) && !s.band.equals(selectedBandFilter)) continue;
+            if (!showingCostumes && !s.band.equals(selectedBandFilter)) continue;
             String mKey = extractMemberKey(s);
             List<CharacterPack.Summary> list = memberGroups.get(mKey);
             if (list == null) {
@@ -2888,6 +3045,204 @@ public final class SettingsActivity extends Activity {
         }
     }
 
+    private void rebuildActionList() {
+        if (actionListContainer == null) return;
+        actionListContainer.removeAllViews();
+        CharacterPack p = null;
+        try {
+            p = CharacterPack.loadById(this, draftConfig.activeCharacter);
+        } catch (Throwable ignored) {}
+        List<String> actions = new ArrayList<>();
+        String idleGroup = p != null ? p.idleGroup : "";
+        if (p != null) {
+            for (String g : p.motions.keySet()) {
+                if (g == null || g.isEmpty()) continue;
+                if (g.equals(idleGroup) || g.startsWith("idle")) continue;
+                if (!actions.contains(g)) actions.add(g);
+            }
+        }
+        if (actions.isEmpty()) {
+            TextView empty = makeHint("当前角色暂无可用动作");
+            empty.setPadding(dp(18), dp(14), dp(18), dp(14));
+            actionListContainer.addView(empty);
+            return;
+        }
+        String sel = draftConfig.selectedActions;
+        boolean anyMatch = true;
+        if (sel != null && !sel.isEmpty() && !"*".equals(sel)) {
+            anyMatch = false;
+            for (String a : actions) {
+                if (isActionSelected(sel, a)) {
+                    anyMatch = true;
+                    break;
+                }
+            }
+        }
+        for (int i = 0; i < actions.size(); i++) {
+            String a = actions.get(i);
+            String friendly = actionDisplayName(a);
+            if (i > 0) addDivider(actionListContainer);
+            addActionRow(actionListContainer, a, friendly,
+                    friendly.equals(a) ? "角色资源包动作" : a,
+                    isActionSelected(sel, a), actions);
+        }
+        if (!anyMatch) {
+            addDivider(actionListContainer);
+            TextView note = makeHint("已选动作不属于当前角色，将自动使用该角色的全部动作。");
+            note.setPadding(dp(18), dp(14), dp(18), dp(14));
+            actionListContainer.addView(note);
+        }
+    }
+
+    private static boolean isActionSelected(String selection, String action) {
+        if (selection == null || selection.isEmpty() || "*".equals(selection)) return true;
+        for (String part : selection.split(",")) {
+            if (part.trim().equals(action)) return true;
+        }
+        return false;
+    }
+
+    private void toggleActionSelection(String action, List<String> allActions) {
+        if (action == null || action.isEmpty()) return;
+        boolean wasSelected = isActionSelected(draftConfig.selectedActions, action);
+        List<String> next = new ArrayList<>();
+        for (String a : allActions) {
+            boolean selected = a.equals(action) ? !wasSelected
+                    : isActionSelected(draftConfig.selectedActions, a);
+            if (selected) next.add(a);
+        }
+        if (next.isEmpty()) {
+            Toast.makeText(this, "至少保留一个动作", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String stored = next.size() == allActions.size() ? "*" : TextUtils.join(",", next);
+        draftConfig = draftConfig.toBuilder().selectedActions(stored).build();
+        syncUiFromConfig();
+    }
+
+    private void sendActionPreview(String action) {
+        try {
+            Intent intent = new Intent(RearConfigProvider.ACTION_PREVIEW_ACTION);
+            intent.setPackage(RearConfigProvider.HOST);
+            intent.putExtra(RearConfigProvider.EXTRA_PREVIEW_ACTION, action);
+            sendBroadcast(intent);
+        } catch (Throwable ignored) {}
+    }
+
+    private void addActionRow(LinearLayout parent, final String actionKey,
+            String title, String subtitle, boolean selected, final List<String> allActions) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(18), dp(14), dp(18), dp(14));
+        row.setBackground(pressRowDrawable());
+        row.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                toggleActionSelection(actionKey, allActions);
+            }
+        });
+
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextColor(COLOR_TEXT);
+        t.setTextSize(15f);
+        left.addView(t);
+        TextView d = new TextView(this);
+        d.setText(subtitle);
+        d.setTextColor(COLOR_SUB);
+        d.setTextSize(12f);
+        d.setLineSpacing(dp(2), 1f);
+        d.setPadding(0, dp(3), dp(8), 0);
+        left.addView(d);
+        row.addView(left, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView preview = new TextView(this);
+        preview.setText("▶ 预览");
+        preview.setTextColor(COLOR_SUB);
+        preview.setTextSize(12f);
+        preview.setGravity(Gravity.CENTER);
+        preview.setBackground(pillDrawable(BG_CARD_ALT, dp(12)));
+        preview.setPadding(dp(10), dp(5), dp(10), dp(5));
+        preview.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                sendActionPreview(actionKey);
+            }
+        });
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        pLp.rightMargin = dp(8);
+        row.addView(preview, pLp);
+
+        TextView check = new TextView(this);
+        check.setText(selected ? "✓" : "");
+        check.setTextColor(COLOR_TEXT);
+        check.setTextSize(13f);
+        check.setTypeface(Typeface.DEFAULT_BOLD);
+        check.setGravity(Gravity.CENTER);
+        check.setBackground(pillDrawable(selected ? COLOR_ACCENT : BG_CARD_ALT, dp(12)));
+        check.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                toggleActionSelection(actionKey, allActions);
+            }
+        });
+        row.addView(check, new LinearLayout.LayoutParams(dp(26), dp(26)));
+        parent.addView(row);
+    }
+
+    private static String actionDisplayName(String key) {
+        if (key == null || key.isEmpty()) return "";
+        String lower = key.toLowerCase(Locale.US);
+        String prefix = lower.replaceAll("[0-9_]+$", "");
+        String name;
+        if (prefix.startsWith("smile")) name = "微笑";
+        else if (prefix.startsWith("angry")) name = "生气";
+        else if (prefix.startsWith("cry")) name = "哭泣";
+        else if (prefix.startsWith("surprised")) name = "惊讶";
+        else if (prefix.startsWith("thinking")) name = "思考";
+        else if (prefix.startsWith("wink")) name = "眨眼";
+        else if (prefix.startsWith("nod")) name = "点头";
+        else if (prefix.startsWith("denial")) name = "摇头";
+        else if (prefix.startsWith("sad")) name = "难过";
+        else if (prefix.startsWith("serious")) name = "认真";
+        else if (prefix.startsWith("bye")) name = "告别";
+        else if (prefix.startsWith("check")) name = "确认";
+        else if (prefix.startsWith("look")) name = "张望";
+        else if (prefix.startsWith("question")) name = "疑问";
+        else if (prefix.startsWith("kime")) name = "摆拍";
+        else if (prefix.startsWith("join")) name = "加入";
+        else if (prefix.startsWith("sleep")) name = "困倦";
+        else if (prefix.startsWith("happy") || prefix.startsWith("joy")) name = "开心";
+        else if (prefix.startsWith("shy")) name = "害羞";
+        else if (prefix.startsWith("shock")) name = "震惊";
+        else if (prefix.startsWith("panic")) name = "慌张";
+        else if (prefix.startsWith("dance")) name = "起舞";
+        else name = key;
+        return name;
+    }
+
+    private static String formatActionSummary(String selection) {
+        if (selection == null || selection.isEmpty() || "*".equals(selection)) return "全部动作";
+        List<String> list = new ArrayList<>();
+        for (String part : selection.split(",")) {
+            String t = part.trim();
+            if (!t.isEmpty() && !list.contains(t)) list.add(t);
+        }
+        if (list.isEmpty()) return "全部动作";
+        if (list.size() == 1) {
+            String friendly = actionDisplayName(list.get(0));
+            return friendly.equals(list.get(0)) ? friendly : friendly + " · " + list.get(0);
+        }
+        return "已选 " + list.size() + " 项";
+    }
+
     private void applyChangedConfig() {
         if (draftConfig.equals(appliedConfig)) return;
         draftConfig.saveToPrefs(prefs);
@@ -3125,7 +3480,8 @@ public final class SettingsActivity extends Activity {
             d.setText(desc);
             d.setTextColor(COLOR_SUB);
             d.setTextSize(12f);
-            d.setPadding(0, dp(2), dp(10), 0);
+            d.setLineSpacing(dp(2), 1f);
+            d.setPadding(0, dp(3), dp(10), 0);
             copy.addView(d);
         }
         row.addView(copy, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
@@ -3151,7 +3507,7 @@ public final class SettingsActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(18), dp(15), dp(16), dp(15));
+        row.setPadding(dp(18), dp(14), dp(14), dp(14));
         row.setBackground(pressRowDrawable());
         row.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -3173,23 +3529,25 @@ public final class SettingsActivity extends Activity {
         d.setText(subtitle);
         d.setTextColor(COLOR_SUB);
         d.setTextSize(12f);
-        d.setPadding(0, dp(2), dp(8), 0);
+        d.setLineSpacing(dp(2), 1f);
+        d.setPadding(0, dp(3), dp(12), 0);
         left.addView(d);
         row.addView(left, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         summaryView.setTextColor(COLOR_SUB);
-        summaryView.setTextSize(13f);
+        summaryView.setTextSize(12.5f);
         summaryView.setSingleLine(true);
         summaryView.setEllipsize(TextUtils.TruncateAt.END);
-        summaryView.setGravity(Gravity.END);
-        summaryView.setMaxWidth(dp(135));
+        summaryView.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        summaryView.setMaxWidth(dp(118));
         row.addView(summaryView);
 
         TextView chev = new TextView(this);
         chev.setText("›");
         chev.setTextColor(COLOR_SUB);
-        chev.setTextSize(20f);
-        chev.setPadding(dp(8), 0, 0, dp(2));
+        chev.setTextSize(18f);
+        chev.setGravity(Gravity.CENTER_VERTICAL);
+        chev.setPadding(dp(6), 0, 0, 0);
         row.addView(chev);
 
         parent.addView(row);
@@ -3224,7 +3582,8 @@ public final class SettingsActivity extends Activity {
         tv.setText(text);
         tv.setTextColor(COLOR_SUB);
         tv.setTextSize(12.5f);
-        tv.setPadding(dp(6), dp(2), dp(6), dp(12));
+        tv.setLineSpacing(dp(2), 1f);
+        tv.setPadding(dp(8), dp(4), dp(8), dp(14));
         return tv;
     }
 
@@ -3268,10 +3627,10 @@ public final class SettingsActivity extends Activity {
     private TextView makeBgTabBtn(String label, final String bgType) {
         TextView tv = new TextView(this);
         tv.setText(label);
-        tv.setTextSize(12f);
+        tv.setTextSize(12.5f);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
         tv.setGravity(Gravity.CENTER);
-        tv.setPadding(dp(12), dp(5), dp(12), dp(5));
+        tv.setPadding(dp(8), dp(9), dp(8), dp(9));
         tv.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -3665,7 +4024,7 @@ public final class SettingsActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(18), dp(14), dp(16), dp(14));
+        row.setPadding(dp(18), dp(14), dp(14), dp(14));
         row.setBackground(pressRowDrawable());
         row.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -3688,7 +4047,8 @@ public final class SettingsActivity extends Activity {
             d.setText(subtitle);
             d.setTextColor(COLOR_SUB);
             d.setTextSize(12f);
-            d.setPadding(0, dp(2), dp(8), 0);
+            d.setLineSpacing(dp(2), 1f);
+            d.setPadding(0, dp(3), dp(10), 0);
             left.addView(d);
         }
         row.addView(left, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
@@ -3696,6 +4056,7 @@ public final class SettingsActivity extends Activity {
         hexView.setTextColor(COLOR_SUB);
         hexView.setTextSize(12.5f);
         hexView.setTypeface(Typeface.MONOSPACE);
+        hexView.setGravity(Gravity.CENTER_VERTICAL);
         hexView.setPadding(0, 0, dp(8), 0);
         row.addView(hexView);
 
@@ -3704,8 +4065,9 @@ public final class SettingsActivity extends Activity {
         TextView chev = new TextView(this);
         chev.setText("›");
         chev.setTextColor(COLOR_SUB);
-        chev.setTextSize(20f);
-        chev.setPadding(dp(8), 0, 0, dp(2));
+        chev.setTextSize(18f);
+        chev.setGravity(Gravity.CENTER_VERTICAL);
+        chev.setPadding(dp(6), 0, 0, 0);
         row.addView(chev);
 
         parent.addView(row);

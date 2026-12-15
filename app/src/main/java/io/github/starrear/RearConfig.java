@@ -56,6 +56,7 @@ public final class RearConfig {
     public static final String KEY_BADGE_TIME_Y = "badgeTimeY";
 
     public static final String KEY_TOUCH_ACTION = "touchActionEnabled";
+    public static final String KEY_SELECTED_ACTIONS = "selectedActions";
     public static final String KEY_EYE_FOLLOW = "eyeFollowEnabled";
     public static final String KEY_IDLE_ACTION = "idleActionEnabled";
     public static final String KEY_IDLE_ACTION_INTERVAL = "idleActionIntervalSec";
@@ -138,6 +139,7 @@ public final class RearConfig {
     public final float badgeTimeY;
 
     public final boolean touchActionEnabled;
+    public final String selectedActions;
     public final boolean eyeFollowEnabled;
     public final boolean idleActionEnabled;
     public final int idleActionIntervalSec;
@@ -202,6 +204,9 @@ public final class RearConfig {
         this.badgeTimeY = clampFloat(b.badgeTimeY, 0.0f, 1.0f);
 
         this.touchActionEnabled = b.touchActionEnabled;
+        String sa = b.selectedActions == null ? "*" : b.selectedActions.trim();
+        if (sa.isEmpty()) sa = "*";
+        this.selectedActions = sa.length() > 512 ? sa.substring(0, 512) : sa;
         this.eyeFollowEnabled = b.eyeFollowEnabled;
         this.idleActionEnabled = b.idleActionEnabled;
         this.idleActionIntervalSec = clampInt(b.idleActionIntervalSec, 60, 300);
@@ -272,6 +277,7 @@ public final class RearConfig {
                     .badgeTimeX(b.getFloat(KEY_BADGE_TIME_X, DEFAULTS.badgeTimeX))
                     .badgeTimeY(b.getFloat(KEY_BADGE_TIME_Y, DEFAULTS.badgeTimeY))
                     .touchActionEnabled(b.getBoolean(KEY_TOUCH_ACTION, DEFAULTS.touchActionEnabled))
+                    .selectedActions(b.getString(KEY_SELECTED_ACTIONS, DEFAULTS.selectedActions))
                     .eyeFollowEnabled(b.getBoolean(KEY_EYE_FOLLOW, DEFAULTS.eyeFollowEnabled))
                     .idleActionEnabled(b.getBoolean(KEY_IDLE_ACTION, DEFAULTS.idleActionEnabled))
                     .idleActionIntervalSec(b.getInt(KEY_IDLE_ACTION_INTERVAL, DEFAULTS.idleActionIntervalSec))
@@ -334,6 +340,7 @@ public final class RearConfig {
                     .badgeTimeX(prefs.getFloat(KEY_BADGE_TIME_X, DEFAULTS.badgeTimeX))
                     .badgeTimeY(prefs.getFloat(KEY_BADGE_TIME_Y, DEFAULTS.badgeTimeY))
                     .touchActionEnabled(prefs.getBoolean(KEY_TOUCH_ACTION, DEFAULTS.touchActionEnabled))
+                    .selectedActions(prefs.getString(KEY_SELECTED_ACTIONS, DEFAULTS.selectedActions))
                     .eyeFollowEnabled(prefs.getBoolean(KEY_EYE_FOLLOW, DEFAULTS.eyeFollowEnabled))
                     .idleActionEnabled(prefs.getBoolean(KEY_IDLE_ACTION, DEFAULTS.idleActionEnabled))
                     .idleActionIntervalSec(prefs.getInt(KEY_IDLE_ACTION_INTERVAL, DEFAULTS.idleActionIntervalSec))
@@ -394,6 +401,7 @@ public final class RearConfig {
         b.putFloat(KEY_BADGE_TIME_X, badgeTimeX);
         b.putFloat(KEY_BADGE_TIME_Y, badgeTimeY);
         b.putBoolean(KEY_TOUCH_ACTION, touchActionEnabled);
+        b.putString(KEY_SELECTED_ACTIONS, selectedActions);
         b.putBoolean(KEY_EYE_FOLLOW, eyeFollowEnabled);
         b.putBoolean(KEY_IDLE_ACTION, idleActionEnabled);
         b.putInt(KEY_IDLE_ACTION_INTERVAL, idleActionIntervalSec);
@@ -451,6 +459,7 @@ public final class RearConfig {
                 .putFloat(KEY_BADGE_TIME_X, badgeTimeX)
                 .putFloat(KEY_BADGE_TIME_Y, badgeTimeY)
                 .putBoolean(KEY_TOUCH_ACTION, touchActionEnabled)
+                .putString(KEY_SELECTED_ACTIONS, selectedActions)
                 .putBoolean(KEY_EYE_FOLLOW, eyeFollowEnabled)
                 .putBoolean(KEY_IDLE_ACTION, idleActionEnabled)
                 .putInt(KEY_IDLE_ACTION_INTERVAL, idleActionIntervalSec)
@@ -538,6 +547,7 @@ public final class RearConfig {
                 && Math.abs(badgeTimeX - other.badgeTimeX) < 0.001f
                 && Math.abs(badgeTimeY - other.badgeTimeY) < 0.001f
                 && touchActionEnabled == other.touchActionEnabled
+                && selectedActions.equals(other.selectedActions)
                 && eyeFollowEnabled == other.eyeFollowEnabled
                 && idleActionEnabled == other.idleActionEnabled
                 && idleActionIntervalSec == other.idleActionIntervalSec
@@ -595,6 +605,7 @@ public final class RearConfig {
         r = 31 * r + Math.round(badgeTimeX * 100f);
         r = 31 * r + Math.round(badgeTimeY * 100f);
         r = 31 * r + (touchActionEnabled ? 1 : 0);
+        r = 31 * r + selectedActions.hashCode();
         r = 31 * r + (eyeFollowEnabled ? 1 : 0);
         r = 31 * r + (idleActionEnabled ? 1 : 0);
         r = 31 * r + idleActionIntervalSec;
@@ -657,6 +668,7 @@ public final class RearConfig {
         private float badgeTimeY = 0.10f;
 
         private boolean touchActionEnabled = true;
+        private String selectedActions = "*";
         private boolean eyeFollowEnabled = true;
         private boolean idleActionEnabled = true;
         private int idleActionIntervalSec = 60;
@@ -713,6 +725,7 @@ public final class RearConfig {
             this.badgeTimeX = c.badgeTimeX;
             this.badgeTimeY = c.badgeTimeY;
             this.touchActionEnabled = c.touchActionEnabled;
+            this.selectedActions = c.selectedActions;
             this.eyeFollowEnabled = c.eyeFollowEnabled;
             this.idleActionEnabled = c.idleActionEnabled;
             this.idleActionIntervalSec = c.idleActionIntervalSec;
@@ -767,6 +780,7 @@ public final class RearConfig {
         public Builder badgeTimeX(float v) { this.badgeTimeX = v; return this; }
         public Builder badgeTimeY(float v) { this.badgeTimeY = v; return this; }
         public Builder touchActionEnabled(boolean v) { this.touchActionEnabled = v; return this; }
+        public Builder selectedActions(String v) { this.selectedActions = v; return this; }
         public Builder eyeFollowEnabled(boolean v) { this.eyeFollowEnabled = v; return this; }
         public Builder idleActionEnabled(boolean v) { this.idleActionEnabled = v; return this; }
         public Builder idleActionIntervalSec(int v) { this.idleActionIntervalSec = v; return this; }
