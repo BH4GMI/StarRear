@@ -1,0 +1,9 @@
+[package]
+name = "rear-core-check"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+mocari = { path = "mocari" }
+upstream = { package = "mocari", version = "=0.4.3" }
+

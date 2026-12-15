@@ -17,6 +17,7 @@ public final class RearConfig {
     public static final String KEY_AOD_LYRIC_BRIGHTNESS = "aodLyricBrightness";
     public static final String KEY_DEBUG_LOG = "debugLogEnabled";
     public static final String KEY_SCALE_MULTIPLIER = "scaleMultiplier";
+    public static final String KEY_MOTION_AMPLITUDE_PERCENT = "motionAmplitudePercent";
     public static final String KEY_OFFSET_X_DELTA = "offsetXDelta";
     public static final String KEY_OFFSET_Y_DELTA = "offsetYDelta";
 
@@ -61,6 +62,7 @@ public final class RearConfig {
     public static final String KEY_HOURLY_ACTION = "hourlyActionEnabled";
     public static final String KEY_CHARGING_ACTION = "chargingActionEnabled";
     public static final String KEY_DISABLE_LONG_PRESS_WALLPAPER = "disableLongPressWallpaper";
+    public static final String KEY_DISABLE_MODULE = "disableModule";
     public static final String KEY_SMART_POWER = "smartPower";
     public static final String KEY_DIM_FREEZE = "dimFreeze";
 
@@ -75,6 +77,8 @@ public final class RearConfig {
 
     public static final float MIN_SCALE = 0.40f;
     public static final float MAX_SCALE = 2.50f;
+    public static final int MIN_MOTION_AMPLITUDE_PERCENT = 75;
+    public static final int MAX_MOTION_AMPLITUDE_PERCENT = 125;
     public static final float MIN_OFFSET_X = -3.00f;
     public static final float MAX_OFFSET_X = 3.00f;
     public static final float MIN_OFFSET_Y = -3.00f;
@@ -95,6 +99,7 @@ public final class RearConfig {
     public final float aodLyricBrightness;
     public final boolean debugLogEnabled;
     public final float scaleMultiplier;
+    public final int motionAmplitudePercent;
     public final float offsetXDelta;
     public final float offsetYDelta;
 
@@ -139,6 +144,7 @@ public final class RearConfig {
     public final boolean hourlyActionEnabled;
     public final boolean chargingActionEnabled;
     public final boolean disableLongPressWallpaper;
+    public final boolean disableModule;
     public final boolean smartPower;
     public final boolean dimFreeze;
 
@@ -154,6 +160,8 @@ public final class RearConfig {
         this.aodLyricBrightness = clampFloat(b.aodLyricBrightness, 0.20f, 1.00f);
         this.debugLogEnabled = b.debugLogEnabled;
         this.scaleMultiplier = clampFloat(b.scaleMultiplier, MIN_SCALE, MAX_SCALE);
+        this.motionAmplitudePercent = clampInt(b.motionAmplitudePercent,
+                MIN_MOTION_AMPLITUDE_PERCENT, MAX_MOTION_AMPLITUDE_PERCENT);
         this.offsetXDelta = clampFloat(b.offsetXDelta, MIN_OFFSET_X, MAX_OFFSET_X);
         this.offsetYDelta = clampFloat(b.offsetYDelta, MIN_OFFSET_Y, MAX_OFFSET_Y);
 
@@ -200,6 +208,7 @@ public final class RearConfig {
         this.hourlyActionEnabled = b.hourlyActionEnabled;
         this.chargingActionEnabled = b.chargingActionEnabled;
         this.disableLongPressWallpaper = b.disableLongPressWallpaper;
+        this.disableModule = b.disableModule;
         this.smartPower = b.smartPower;
         this.dimFreeze = b.dimFreeze;
     }
@@ -230,6 +239,7 @@ public final class RearConfig {
                     .aodLyricBrightness(b.getFloat(KEY_AOD_LYRIC_BRIGHTNESS, DEFAULTS.aodLyricBrightness))
                     .debugLogEnabled(b.getBoolean(KEY_DEBUG_LOG, DEFAULTS.debugLogEnabled))
                     .scaleMultiplier(b.getFloat(KEY_SCALE_MULTIPLIER, DEFAULTS.scaleMultiplier))
+                    .motionAmplitudePercent(b.getInt(KEY_MOTION_AMPLITUDE_PERCENT, DEFAULTS.motionAmplitudePercent))
                     .offsetXDelta(b.getFloat(KEY_OFFSET_X_DELTA, DEFAULTS.offsetXDelta))
                     .offsetYDelta(b.getFloat(KEY_OFFSET_Y_DELTA, DEFAULTS.offsetYDelta))
                     .bgColor(b.getInt(KEY_BG_COLOR, DEFAULTS.bgColor))
@@ -268,6 +278,7 @@ public final class RearConfig {
                     .hourlyActionEnabled(b.getBoolean(KEY_HOURLY_ACTION, DEFAULTS.hourlyActionEnabled))
                     .chargingActionEnabled(b.getBoolean(KEY_CHARGING_ACTION, DEFAULTS.chargingActionEnabled))
                     .disableLongPressWallpaper(b.getBoolean(KEY_DISABLE_LONG_PRESS_WALLPAPER, DEFAULTS.disableLongPressWallpaper))
+                    .disableModule(b.getBoolean(KEY_DISABLE_MODULE, DEFAULTS.disableModule))
                     .smartPower(b.getBoolean(KEY_SMART_POWER, DEFAULTS.smartPower))
                     .dimFreeze(b.getBoolean(KEY_DIM_FREEZE, DEFAULTS.dimFreeze))
                     .build();
@@ -290,6 +301,7 @@ public final class RearConfig {
                     .aodLyricBrightness(prefs.getFloat(KEY_AOD_LYRIC_BRIGHTNESS, DEFAULTS.aodLyricBrightness))
                     .debugLogEnabled(prefs.getBoolean(KEY_DEBUG_LOG, DEFAULTS.debugLogEnabled))
                     .scaleMultiplier(prefs.getFloat(KEY_SCALE_MULTIPLIER, DEFAULTS.scaleMultiplier))
+                    .motionAmplitudePercent(prefs.getInt(KEY_MOTION_AMPLITUDE_PERCENT, DEFAULTS.motionAmplitudePercent))
                     .offsetXDelta(prefs.getFloat(KEY_OFFSET_X_DELTA, DEFAULTS.offsetXDelta))
                     .offsetYDelta(prefs.getFloat(KEY_OFFSET_Y_DELTA, DEFAULTS.offsetYDelta))
                     .bgColor(prefs.getInt(KEY_BG_COLOR, DEFAULTS.bgColor))
@@ -328,6 +340,7 @@ public final class RearConfig {
                     .hourlyActionEnabled(prefs.getBoolean(KEY_HOURLY_ACTION, DEFAULTS.hourlyActionEnabled))
                     .chargingActionEnabled(prefs.getBoolean(KEY_CHARGING_ACTION, DEFAULTS.chargingActionEnabled))
                     .disableLongPressWallpaper(prefs.getBoolean(KEY_DISABLE_LONG_PRESS_WALLPAPER, DEFAULTS.disableLongPressWallpaper))
+                    .disableModule(prefs.getBoolean(KEY_DISABLE_MODULE, DEFAULTS.disableModule))
                     .smartPower(prefs.getBoolean(KEY_SMART_POWER, DEFAULTS.smartPower))
                     .dimFreeze(prefs.getBoolean(KEY_DIM_FREEZE, DEFAULTS.dimFreeze))
                     .build();
@@ -348,6 +361,7 @@ public final class RearConfig {
         b.putFloat(KEY_AOD_LYRIC_BRIGHTNESS, aodLyricBrightness);
         b.putBoolean(KEY_DEBUG_LOG, debugLogEnabled);
         b.putFloat(KEY_SCALE_MULTIPLIER, scaleMultiplier);
+        b.putInt(KEY_MOTION_AMPLITUDE_PERCENT, motionAmplitudePercent);
         b.putFloat(KEY_OFFSET_X_DELTA, offsetXDelta);
         b.putFloat(KEY_OFFSET_Y_DELTA, offsetYDelta);
         b.putInt(KEY_BG_COLOR, bgColor);
@@ -386,6 +400,7 @@ public final class RearConfig {
         b.putBoolean(KEY_HOURLY_ACTION, hourlyActionEnabled);
         b.putBoolean(KEY_CHARGING_ACTION, chargingActionEnabled);
         b.putBoolean(KEY_DISABLE_LONG_PRESS_WALLPAPER, disableLongPressWallpaper);
+        b.putBoolean(KEY_DISABLE_MODULE, disableModule);
         b.putBoolean(KEY_SMART_POWER, smartPower);
         b.putBoolean(KEY_DIM_FREEZE, dimFreeze);
         return b;
@@ -403,6 +418,7 @@ public final class RearConfig {
                 .putFloat(KEY_AOD_LYRIC_BRIGHTNESS, aodLyricBrightness)
                 .putBoolean(KEY_DEBUG_LOG, debugLogEnabled)
                 .putFloat(KEY_SCALE_MULTIPLIER, scaleMultiplier)
+                .putInt(KEY_MOTION_AMPLITUDE_PERCENT, motionAmplitudePercent)
                 .putFloat(KEY_OFFSET_X_DELTA, offsetXDelta)
                 .putFloat(KEY_OFFSET_Y_DELTA, offsetYDelta)
                 .putInt(KEY_BG_COLOR, bgColor)
@@ -441,6 +457,7 @@ public final class RearConfig {
                 .putBoolean(KEY_HOURLY_ACTION, hourlyActionEnabled)
                 .putBoolean(KEY_CHARGING_ACTION, chargingActionEnabled)
                 .putBoolean(KEY_DISABLE_LONG_PRESS_WALLPAPER, disableLongPressWallpaper)
+                .putBoolean(KEY_DISABLE_MODULE, disableModule)
                 .putBoolean(KEY_SMART_POWER, smartPower)
                 .putBoolean(KEY_DIM_FREEZE, dimFreeze)
                 .apply();
@@ -488,6 +505,7 @@ public final class RearConfig {
                 && Math.abs(aodLyricBrightness - other.aodLyricBrightness) < 0.001f
                 && debugLogEnabled == other.debugLogEnabled
                 && Math.abs(scaleMultiplier - other.scaleMultiplier) < 0.001f
+                && motionAmplitudePercent == other.motionAmplitudePercent
                 && Math.abs(offsetXDelta - other.offsetXDelta) < 0.001f
                 && Math.abs(offsetYDelta - other.offsetYDelta) < 0.001f
                 && bgColor == other.bgColor
@@ -526,6 +544,7 @@ public final class RearConfig {
                 && hourlyActionEnabled == other.hourlyActionEnabled
                 && chargingActionEnabled == other.chargingActionEnabled
                 && disableLongPressWallpaper == other.disableLongPressWallpaper
+                && disableModule == other.disableModule
                 && smartPower == other.smartPower
                 && dimFreeze == other.dimFreeze
                 && activeCharacter.equals(other.activeCharacter);
@@ -543,6 +562,7 @@ public final class RearConfig {
         r = 31 * r + Math.round(aodLyricBrightness * 100f);
         r = 31 * r + (debugLogEnabled ? 1 : 0);
         r = 31 * r + Math.round(scaleMultiplier * 100f);
+        r = 31 * r + motionAmplitudePercent;
         r = 31 * r + Math.round(offsetXDelta * 100f);
         r = 31 * r + Math.round(offsetYDelta * 100f);
         r = 31 * r + bgColor;
@@ -581,6 +601,7 @@ public final class RearConfig {
         r = 31 * r + (hourlyActionEnabled ? 1 : 0);
         r = 31 * r + (chargingActionEnabled ? 1 : 0);
         r = 31 * r + (disableLongPressWallpaper ? 1 : 0);
+        r = 31 * r + (disableModule ? 1 : 0);
         r = 31 * r + (smartPower ? 1 : 0);
         r = 31 * r + (dimFreeze ? 1 : 0);
         return r;
@@ -592,23 +613,24 @@ public final class RearConfig {
         private int idleFps = 12;
         private int aodFps = 10;
         private float aodBrightness = 0.65f;
-        private float bgBrightness = 0.90f;
-        private float aodBgBrightness = 0.20f;
-        private float aodLyricBrightness = 0.78f;
-        private boolean debugLogEnabled = false;
-        private float scaleMultiplier = 1.0f;
-        private float offsetXDelta = 0.0f;
-        private float offsetYDelta = 0.0f;
+        private float bgBrightness = 0.85f;
+        private float aodBgBrightness = 0.40f;
+        private float aodLyricBrightness = 0.74f;
+        private boolean debugLogEnabled = true;
+        private float scaleMultiplier = 1.75f;
+        private int motionAmplitudePercent = 100;
+        private float offsetXDelta = -0.20000005f;
+        private float offsetYDelta = -1.1f;
 
-        private int bgColor = 0xFF000000;
-        private String bgType = BG_TYPE_COLOR;
+        private int bgColor = 0xFFEDB5FF;
+        private String bgType = BG_TYPE_VIDEO;
         private long bgMediaVersion = 0L;
         private int bgGradientEnd = 0xFF30395B;
         private int bgGradientAngle = 135;
         private boolean bgBlurEnabled = false;
         private int bgBlurRadius = 12;
         private String bgStoryFile = "";
-        private boolean waveEnabled = false;
+        private boolean waveEnabled = true;
         private int waveColor = 0xFFF28EAE;
 
         private boolean duoEnabled = false;
@@ -619,7 +641,7 @@ public final class RearConfig {
 
         private boolean voiceEnabled = true;
         private String voiceMode = VOICE_MODE_RANDOM;
-        private String fixedVoiceFile = "";
+        private String fixedVoiceFile = "541b130b9121fd8029ffb1f7f857d4069bcaa697e161fea83e090662771ecd11.opus";
 
         private boolean badgeNameEnabled = false;
         private String badgeText = "";
@@ -628,19 +650,20 @@ public final class RearConfig {
         private float badgeNameX = 0.50f;
         private float badgeNameY = 0.22f;
 
-        private boolean badgeTimeEnabled = false;
-        private int badgeTimeColor = 0xFF161620;
-        private float badgeTimeScale = 1.0f;
-        private float badgeTimeX = 0.50f;
-        private float badgeTimeY = 0.38f;
+        private boolean badgeTimeEnabled = true;
+        private int badgeTimeColor = 0xFF906D9D;
+        private float badgeTimeScale = 0.55f;
+        private float badgeTimeX = 0.90f;
+        private float badgeTimeY = 0.10f;
 
         private boolean touchActionEnabled = true;
         private boolean eyeFollowEnabled = true;
         private boolean idleActionEnabled = true;
-        private int idleActionIntervalSec = 90;
+        private int idleActionIntervalSec = 60;
         private boolean hourlyActionEnabled = false;
         private boolean chargingActionEnabled = true;
         private boolean disableLongPressWallpaper = true;
+        private boolean disableModule = false;
         private boolean smartPower = true;
         private boolean dimFreeze = false;
 
@@ -657,6 +680,7 @@ public final class RearConfig {
             this.aodLyricBrightness = c.aodLyricBrightness;
             this.debugLogEnabled = c.debugLogEnabled;
             this.scaleMultiplier = c.scaleMultiplier;
+            this.motionAmplitudePercent = c.motionAmplitudePercent;
             this.offsetXDelta = c.offsetXDelta;
             this.offsetYDelta = c.offsetYDelta;
             this.bgColor = c.bgColor;
@@ -695,6 +719,7 @@ public final class RearConfig {
             this.hourlyActionEnabled = c.hourlyActionEnabled;
             this.chargingActionEnabled = c.chargingActionEnabled;
             this.disableLongPressWallpaper = c.disableLongPressWallpaper;
+            this.disableModule = c.disableModule;
             this.smartPower = c.smartPower;
             this.dimFreeze = c.dimFreeze;
         }
@@ -709,6 +734,7 @@ public final class RearConfig {
         public Builder aodLyricBrightness(float v) { this.aodLyricBrightness = v; return this; }
         public Builder debugLogEnabled(boolean v) { this.debugLogEnabled = v; return this; }
         public Builder scaleMultiplier(float v) { this.scaleMultiplier = v; return this; }
+        public Builder motionAmplitudePercent(int v) { this.motionAmplitudePercent = v; return this; }
         public Builder offsetXDelta(float v) { this.offsetXDelta = v; return this; }
         public Builder offsetYDelta(float v) { this.offsetYDelta = v; return this; }
         public Builder bgColor(int v) { this.bgColor = v; return this; }
@@ -747,6 +773,7 @@ public final class RearConfig {
         public Builder hourlyActionEnabled(boolean v) { this.hourlyActionEnabled = v; return this; }
         public Builder chargingActionEnabled(boolean v) { this.chargingActionEnabled = v; return this; }
         public Builder disableLongPressWallpaper(boolean v) { this.disableLongPressWallpaper = v; return this; }
+        public Builder disableModule(boolean v) { this.disableModule = v; return this; }
         public Builder smartPower(boolean v) { this.smartPower = v; return this; }
         public Builder dimFreeze(boolean v) { this.dimFreeze = v; return this; }
 

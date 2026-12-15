@@ -1,0 +1,101 @@
+--- a/sdk/CubismSdkForJava-5-r.5/Framework/framework/src/main/java/com/live2d/sdk/cubism/framework/model/CubismModel.java
++++ b/sdk/CubismSdkForJava-5-r.5/Framework/framework/src/main/java/com/live2d/sdk/cubism/framework/model/CubismModel.java
+@@ -126,8 +126,40 @@
+      * Update model's parameters.
+      */
+     public void update() {
+-        model.update();
+-        model.resetDrawableDynamicFlags();
++        RearMesh mesh = rear;
++        boolean verified = mesh != null && mesh.active;
++        if (!verified) {
++            model.update();
++            model.resetDrawableDynamicFlags();
++        }
++        if (mesh == null) return;
++        try {
++            if (mesh.update(this)) return;
++        } catch (RuntimeException | LinkageError e) {
++            android.util.Log.w("RearMesh", "Update failed", e);
++        }
++        releaseRearMesh();
++        android.util.Log.w("RearMesh", "Using Cubism Core");
++        if (verified) {
++            model.update();
++            model.resetDrawableDynamicFlags();
++        }
++    }
++
++    private RearMesh rear;
++
++    public void enableRearMesh(byte[] moc) {
++        releaseRearMesh();
++        try {
++            if (getOffscreenCount() == 0) rear = new RearMesh(this, moc);
++        } catch (RuntimeException | LinkageError e) {
++            android.util.Log.w("RearMesh", "Using Cubism Core", e);
++        }
++    }
++
++    public void releaseRearMesh() {
++        if (rear != null) rear.close();
++        rear = null;
+     }
+ 
+     /**
+@@ -208,6 +240,7 @@
+      * @return array of object render orders
+      */
+     public int[] getRenderOrders() {
++        if (rear != null && rear.active) return rear.orders;
+         final int[] renderOrders = model.getRenderOrders();
+         return renderOrders;
+     }
+@@ -913,6 +946,7 @@
+      * @return the vertex positions list of Drawable
+      */
+     public float[] getDrawableVertexPositions(int drawableIndex) {
++        if (rear != null && rear.active) return rear.xy[drawableIndex];
+         return model.getDrawableViews()[drawableIndex].getVertexPositions();
+     }
+ 
+@@ -933,6 +967,7 @@
+      * @return the Drawable opacity
+      */
+     public float getDrawableOpacity(int drawableIndex) {
++        if (rear != null && rear.active) return rear.opacity[drawableIndex];
+         return model.getDrawableViews()[drawableIndex].getOpacity();
+     }
+ 
+@@ -943,6 +978,7 @@
+      * @return multiply color of the drawable
+      */
+     public float[] getDrawableMultiplyColor(int drawableIndex) {
++        if (rear != null && rear.active) return rear.multiply[drawableIndex];
+         return model.getDrawableViews()[drawableIndex].getMultiplyColors();
+     }
+ 
+@@ -953,6 +989,7 @@
+      * @return screen color of the drawable
+      */
+     public float[] getDrawableScreenColor(int drawableIndex) {
++        if (rear != null && rear.active) return rear.screen[drawableIndex];
+         return model.getDrawableViews()[drawableIndex].getScreenColors();
+     }
+ 
+@@ -1020,6 +1057,7 @@
+      * @return Drawable is visible, return true
+      */
+     public boolean getDrawableDynamicFlagIsVisible(int drawableIndex) {
++        if (rear != null && rear.active) return rear.opacity[drawableIndex] > 0;
+         final byte dynamicFlag = model.getDrawableViews()[drawableIndex].getDynamicFlag();
+         return isBitSet(dynamicFlag, CubismDrawableFlag.DynamicFlag.IS_VISIBLE);
+     }
+@@ -1076,6 +1114,7 @@
+      * @return If the vertex information of Drawable is changed, return true
+      */
+     public boolean getDrawableDynamicFlagVertexPositionsDidChange(int drawableIndex) {
++        if (rear != null && rear.active) return true;
+         final byte dynamicFlag = model.getDrawableViews()[drawableIndex].getDynamicFlag();
+         return isBitSet(dynamicFlag, CubismDrawableFlag.DynamicFlag.VERTEX_POSITIONS_DID_CHANGE);
+     }

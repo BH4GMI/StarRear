@@ -58,6 +58,8 @@ import java.util.Locale;
 
 public final class SettingsActivity extends Activity {
     private static final String PREF_SHOW_ADVANCED = "showAdvancedOptions";
+    private static final String PREF_FIRST_LAUNCH_HOST_DETAILS = "firstLaunchHostDetailsShown";
+    private static final String PREF_LAST_INSTALL_PROMPT = "lastInstallHostDetailsPrompt";
     private static final long CONFIG_BROADCAST_INTERVAL_MS = 40L;
     private static final int BG_PAGE = 0xFF101411;
     private static final int BG_CARD = 0xFF1C241E;
@@ -89,6 +91,7 @@ public final class SettingsActivity extends Activity {
     private TextView envNotifText;
     private TextView envBatteryText;
     private TextView envPackCountText;
+    private TextView envHostModuleText;
 
     private static final int PAGE_HOME = 0;
     private static final int PAGE_CHARACTER = 1;
@@ -170,6 +173,8 @@ public final class SettingsActivity extends Activity {
     private TextView sumVoice;
     private TextView sumInteraction;
     private TextView sumPower;
+    private TextView valMotionAmplitude;
+    private SeekBar seekMotionAmplitude;
     private boolean showAdvancedOptions = false;
     private final List<View> advancedHomeViews = new ArrayList<>();
     private HyperToggle toggleShowAdvanced;
@@ -277,6 +282,7 @@ public final class SettingsActivity extends Activity {
     private HyperToggle toggleChargingAction;
     private HyperToggle toggleHourlyAction;
     private HyperToggle toggleDisableLongPress;
+    private HyperToggle toggleDisableModule;
     private SeekBar seekBgBright;
     private TextView valBgBright;
     private SeekBar seekAodBgBright;
@@ -340,7 +346,38 @@ public final class SettingsActivity extends Activity {
         previewCard.setMirrorActive(true);
         handler.removeCallbacks(pollRunnable);
         handler.postDelayed(pollRunnable, 400L);
-        handler.postDelayed(this::maybeShowFirstRunImportGuide, 600L);
+        long installTime = currentInstallTime();
+        boolean promptedThisInstall = prefs.getLong(PREF_LAST_INSTALL_PROMPT, 0L) == installTime;
+        if (installTime > 0L && (!promptedThisInstall
+                || !prefs.getBoolean(PREF_FIRST_LAUNCH_HOST_DETAILS, false))) {
+            prefs.edit()
+                    .putBoolean(PREF_FIRST_LAUNCH_HOST_DETAILS, true)
+                    .putLong(PREF_LAST_INSTALL_PROMPT, installTime)
+                    .apply();
+            handler.postDelayed(this::openFirstLaunchHostDetails, 350L);
+        } else {
+            handler.postDelayed(this::maybeShowFirstRunImportGuide, 600L);
+        }
+    }
+
+    private long currentInstallTime() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime;
+        } catch (Throwable ignored) {
+            return 0L;
+        }
+    }
+
+    private boolean pendingFirstLaunchReturn = false;
+
+    private void openFirstLaunchHostDetails() {
+        if (isFinishing() || isDestroyed()) return;
+        if (openHostAppDetails()) {
+            pendingFirstLaunchReturn = true;
+            Toast.makeText(this, "请在背屏应用信息页点击「结束运行」重启宿主，再重新点亮背屏", Toast.LENGTH_LONG).show();
+        } else {
+            handler.postDelayed(this::maybeShowFirstRunImportGuide, 600L);
+        }
     }
 
     private boolean firstRunGuideShown = false;
@@ -383,6 +420,10 @@ public final class SettingsActivity extends Activity {
             broadcastConfigUpdate();
         }
         handler.postDelayed(pollRunnable, 400L);
+        if (pendingFirstLaunchReturn) {
+            pendingFirstLaunchReturn = false;
+            handler.postDelayed(this::maybeShowFirstRunImportGuide, 600L);
+        }
     }
 
     @Override
@@ -589,7 +630,7 @@ public final class SettingsActivity extends Activity {
         setupGuideBanner.setVisibility(View.GONE);
         page.addView(setupGuideBanner, cardLp());
 
-        showAdvancedOptions = prefs.getBoolean(PREF_SHOW_ADVANCED, false);
+        showAdvancedOptions = prefs.getBoolean(PREF_SHOW_ADVANCED, true);
         advancedHomeViews.clear();
 
         page.addView(sectionTitle("角色与构图"));
@@ -762,7 +803,14 @@ public final class SettingsActivity extends Activity {
         });
         advancedHomeViews.add(cardSystem.getChildAt(cardSystem.getChildCount() - 1));
         addDivider(cardSystem);
-        toggleShowAdvanced = addSwitchRow(cardSystem, "显示高级选项", "展开双角色同屏、名字/时间框与帧率省电",
+        advancedHomeViews.add(cardSystem.getChildAt(cardSystem.getChildCount() - 1));
+        valMotionAmplitude = new TextView(this);
+        seekMotionAmplitude = addStepSliderRow(cardSystem, "动作幅度", valMotionAmplitude,
+                RearConfig.MAX_MOTION_AMPLITUDE_PERCENT - RearConfig.MIN_MOTION_AMPLITUDE_PERCENT, 1);
+        seekMotionAmplitude.setContentDescription("角色动作幅度");
+        advancedHomeViews.add(cardSystem.getChildAt(cardSystem.getChildCount() - 1));
+        addDivider(cardSystem);
+        toggleShowAdvanced = addSwitchRow(cardSystem, "显示高级选项", "展开动作幅度、双角色同屏、名字/时间框与帧率省电",
                 new HyperToggle.OnCheckedChangeListener() {
                     @Override
                     public void onCheckedChanged(boolean checked) {
@@ -801,6 +849,24 @@ public final class SettingsActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);
 
         LinearLayout rootActionsCard = createCard();
+        toggleDisableModule = addSwitchRow(rootActionsCard,
+                "关闭模块（恢复原版壁纸）",
+                "开启后不再接管背屏，回到系统原版壁纸与长按行为；关闭后重新启用 StarRear",
+                new HyperToggle.OnCheckedChangeListener() {
+                    @Override
+                    public void onCheckedChanged(boolean checked) {
+                        if (updatingUi) return;
+                        draftConfig = draftConfig.toBuilder().disableModule(checked).build();
+                        syncUiFromConfig();
+                    }
+                });
+        updatingUi = true;
+        try {
+            toggleDisableModule.setChecked(draftConfig.disableModule);
+        } finally {
+            updatingUi = false;
+        }
+        addDivider(rootActionsCard);
         addNavRow(rootActionsCard, "一键重载背屏宿主", "更新模块或异常时重启 com.xiaomi.subscreencenter", new TextView(this),
                 v -> reloadSubscreenHostAsync());
         page.addView(rootActionsCard, cardLp());
@@ -841,6 +907,25 @@ public final class SettingsActivity extends Activity {
                 v -> notifyHostReloadAssets());
         page.addView(envCard, cardLp());
 
+        page.addView(sectionTitle("诊断信息"));
+        LinearLayout diagCard = createCard();
+        envHostModuleText = new TextView(this);
+        addNavRow(diagCard, "宿主模块加载状态", "检测宿主是否仍在运行旧版模块", envHostModuleText,
+                v -> openHostAppDetails());
+        addDivider(diagCard);
+        addNavRow(diagCard, "查看详细诊断信息", "设备/系统/宿主 hook/挂载/渲染状态，可复制反馈", new TextView(this),
+                v -> showDiagnosticsDialog());
+        addDivider(diagCard);
+        addNavRow(diagCard, "复制诊断信息", "复制完整诊断文本，发给作者排查", new TextView(this),
+                v -> copyDiagnosticsToClipboard());
+        addDivider(diagCard);
+        addNavRow(diagCard, "分享诊断信息", "直接通过系统分享发送诊断文本", new TextView(this),
+                v -> shareDiagnosticsText());
+        addDivider(diagCard);
+        addNavRow(diagCard, "打开背屏应用详情页（结束运行）", "无 Root 重启背屏宿主使其加载模块", new TextView(this),
+                v -> openHostAppDetails());
+        page.addView(diagCard, cardLp());
+
         TextView resetBtn = new TextView(this);
         resetBtn.setText("恢复默认设置");
         resetBtn.setTextColor(COLOR_SUB);
@@ -873,13 +958,147 @@ public final class SettingsActivity extends Activity {
         return page;
     }
 
-    private void openHostAppDetails() {
+    private boolean openHostAppDetails() {
         try {
             Intent intent = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
             intent.setData(Uri.parse("package:" + RearConfigProvider.HOST));
             startActivity(intent);
+            return true;
         } catch (Throwable t) {
-            Toast.makeText(this, "无法打开背屏应用设置页", Toast.LENGTH_SHORT).show();
+            try {
+                startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_SETTINGS));
+                return true;
+            } catch (Throwable ignored) {
+                Toast.makeText(this, "无法打开背屏应用设置页", Toast.LENGTH_SHORT).show();
+                return false;
+            }
+        }
+    }
+
+    private String buildDiagnosticsText() {
+        SharedPreferences p = RearConfigProvider.prefs(this);
+        long statusTime = p.getLong(RearConfigProvider.PREF_STATUS_TIME, 0L);
+        long diagTime = p.getLong(RearConfigProvider.PREF_DIAG_TIME, 0L);
+        String status = p.getString(RearConfigProvider.PREF_STATUS, "");
+        String diag = p.getString(RearConfigProvider.PREF_DIAG, "");
+        StringBuilder sb = new StringBuilder();
+        String version = "";
+        try {
+            version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Throwable ignored) {}
+        sb.append("StarRear ").append(version).append('\n');
+        sb.append("device=").append(android.os.Build.MANUFACTURER).append(' ')
+                .append(android.os.Build.MODEL).append(" (").append(android.os.Build.DEVICE).append(")\n");
+        sb.append("android=").append(android.os.Build.VERSION.RELEASE)
+                .append(" sdk=").append(android.os.Build.VERSION.SDK_INT).append('\n');
+        String miName = HostDiagnostics.getProp("ro.mi.os.version.name");
+        String miCode = HostDiagnostics.getProp("ro.mi.os.version.code");
+        if (miName != null || miCode != null) {
+            sb.append("hyperos=").append(miName).append(" code=").append(miCode).append('\n');
+        }
+        sb.append("incremental=").append(android.os.Build.VERSION.INCREMENTAL).append('\n');
+        sb.append("hostPkg=").append(RearConfigProvider.HOST).append('\n');
+        String hostVer = "";
+        try {
+            hostVer = getPackageManager().getPackageInfo(RearConfigProvider.HOST, 0).versionName;
+        } catch (Throwable ignored) {}
+        sb.append("hostVersion=").append(hostVer).append('\n');
+        sb.append("statusTime=").append(formatAge(statusTime)).append('\n');
+        sb.append("hostStatus=").append(status == null || status.isEmpty() ? "(none)" : status).append('\n');
+        sb.append("diagTime=").append(formatAge(diagTime)).append('\n');
+        if (diag != null && !diag.isEmpty()
+                && !diag.contains("moduleBuild=" + HostDiagnostics.MODULE_BUILD)) {
+            sb.append("warning=STALE_HOST_PROCESS: 背屏宿主仍在运行旧版模块，")
+                    .append("请在背屏应用详情页点「结束运行」后重新点亮背屏再复制\n");
+        }
+        sb.append(diag == null || diag.isEmpty()
+                ? "(no host diagnostics yet: enable LSPosed scope com.xiaomi.subscreencenter, then force-stop host)"
+                : diag).append('\n');
+        return sb.toString();
+    }
+
+    private String formatAge(long ts) {
+        if (ts <= 0L) return "never";
+        long diff = Math.max(0L, System.currentTimeMillis() - ts);
+        if (diff < 60_000L) return (diff / 1000L) + "s ago";
+        if (diff < 3_600_000L) return (diff / 60_000L) + "m ago";
+        return (diff / 3_600_000L) + "h ago";
+    }
+
+    private void showDiagnosticsDialog() {
+        final Handler handler = new Handler(Looper.getMainLooper());
+        final boolean[] active = new boolean[]{true};
+        final TextView statusView = new TextView(this);
+        statusView.setTextSize(11f);
+        statusView.setTextColor(COLOR_ACCENT);
+        statusView.setPadding(dp(16), dp(10), dp(16), dp(2));
+        final TextView tv = new TextView(this);
+        final String[] lastText = new String[]{buildDiagnosticsText()};
+        tv.setText(lastText[0]);
+        tv.setTextSize(11.5f);
+        tv.setTextColor(COLOR_TEXT);
+        tv.setTypeface(Typeface.MONOSPACE);
+        tv.setTextIsSelectable(true);
+        tv.setPadding(dp(16), dp(8), dp(16), dp(12));
+        ScrollView sv = new ScrollView(this);
+        sv.addView(tv);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.addView(statusView);
+        content.addView(sv, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(380)));
+        final Runnable refresh = new Runnable() {
+            @Override
+            public void run() {
+                if (!active[0]) return;
+                String next = buildDiagnosticsText();
+                if (!next.equals(lastText[0])) {
+                    lastText[0] = next;
+                    tv.setText(next);
+                }
+                long diagTime = RearConfigProvider.prefs(SettingsActivity.this)
+                        .getLong(RearConfigProvider.PREF_DIAG_TIME, 0L);
+                statusView.setText("自动刷新中 · 最近上报 " + formatAge(diagTime));
+                handler.postDelayed(this, 1000L);
+            }
+        };
+        AlertDialog dialog = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("诊断信息")
+                .setView(content)
+                .setPositiveButton("复制", (d, w) -> copyDiagnosticsToClipboard())
+                .setNeutralButton("分享", (d, w) -> shareDiagnosticsText())
+                .setNegativeButton("关闭", null)
+                .show();
+        dialog.setOnDismissListener(d -> {
+            active[0] = false;
+            handler.removeCallbacks(refresh);
+        });
+        handler.post(refresh);
+    }
+
+    private void shareDiagnosticsText() {
+        try {
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("text/plain");
+            send.putExtra(Intent.EXTRA_SUBJECT, "StarRear 诊断信息");
+            send.putExtra(Intent.EXTRA_TEXT, buildDiagnosticsText());
+            startActivity(Intent.createChooser(send, "分享诊断信息"));
+        } catch (Throwable t) {
+            Toast.makeText(this, "分享失败，请使用复制", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void copyDiagnosticsToClipboard() {
+        try {
+            android.content.ClipboardManager cm =
+                    (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(android.content.ClipData.newPlainText(
+                        "StarRear diagnostics", buildDiagnosticsText()));
+            }
+            Toast.makeText(this, "诊断信息已复制", Toast.LENGTH_SHORT).show();
+        } catch (Throwable t) {
+            Toast.makeText(this, "复制失败", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -936,6 +1155,14 @@ public final class SettingsActivity extends Activity {
         }
         if (envPackCountText != null) {
             envPackCountText.setText(characters.size() + " 套");
+        }
+        if (envHostModuleText != null) {
+            String diag = RearConfigProvider.prefs(this).getString(RearConfigProvider.PREF_DIAG, "");
+            boolean hasDiag = diag != null && !diag.isEmpty();
+            boolean stale = hasDiag
+                    && !diag.contains("moduleBuild=" + HostDiagnostics.MODULE_BUILD);
+            envHostModuleText.setText(!hasDiag ? "未收到" : (stale ? "旧模块运行中" : "最新"));
+            envHostModuleText.setTextColor(!hasDiag ? COLOR_SUB : (stale ? COLOR_DANGER : COLOR_ACCENT));
         }
         refreshSetupGuideBanner();
     }
@@ -2046,6 +2273,9 @@ public final class SettingsActivity extends Activity {
         updatingUi = true;
         try {
             applyChangedConfig();
+            seekMotionAmplitude.setProgress(
+                    draftConfig.motionAmplitudePercent - RearConfig.MIN_MOTION_AMPLITUDE_PERCENT);
+            valMotionAmplitude.setText(draftConfig.motionAmplitudePercent + "%");
             String activeName = findCharacterName(draftConfig.activeCharacter);
             String secondName = findCharacterName(draftConfig.secondCharacter);
             previewCard.updateBadge(draftConfig.duoEnabled ? (activeName + " + " + secondName) : activeName);
@@ -2187,6 +2417,9 @@ public final class SettingsActivity extends Activity {
             toggleChargingAction.setChecked(draftConfig.chargingActionEnabled);
             toggleHourlyAction.setChecked(draftConfig.hourlyActionEnabled);
             toggleDisableLongPress.setChecked(draftConfig.disableLongPressWallpaper);
+            if (toggleDisableModule != null) {
+                toggleDisableModule.setChecked(draftConfig.disableModule);
+            }
 
             // Power controls
             toggleSmartPower.setChecked(draftConfig.smartPower);
@@ -2252,10 +2485,34 @@ public final class SettingsActivity extends Activity {
         String st = prefs.getString(RearConfigProvider.PREF_STATUS, "");
         long ts = prefs.getLong(RearConfigProvider.PREF_STATUS_TIME, 0L);
         homeStatusText.setText(formatHumanStatus(st, ts, characters.size()));
+        applyRearDimensionsFromStatus(st);
 
         if (currentPage == PAGE_CHARACTER && charsChanged) {
             rebuildCharacterPickerList();
         }
+    }
+
+    private void applyRearDimensionsFromStatus(String raw) {
+        if (previewCard == null || raw == null || raw.isEmpty()) return;
+        int idx = raw.indexOf("size=");
+        if (idx < 0) return;
+        int start = idx + 5;
+        int end = start;
+        while (end < raw.length()) {
+            char c = raw.charAt(end);
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') break;
+            end++;
+        }
+        String token = raw.substring(start, end);
+        int sep = token.indexOf('x');
+        if (sep <= 0 || sep >= token.length() - 1) return;
+        try {
+            int rw = Integer.parseInt(token.substring(0, sep));
+            int rh = Integer.parseInt(token.substring(sep + 1));
+            if (rw > 0 && rh > 0) {
+                previewCard.setRearDimensions(rw, rh);
+            }
+        } catch (Throwable ignored) {}
     }
 
     private String formatHumanStatus(String raw, long ts, int charCount) {
@@ -2800,6 +3057,13 @@ public final class SettingsActivity extends Activity {
     }
 
     private void commitSlidersToDraft(SeekBar changed) {
+        if (changed == seekMotionAmplitude) {
+            int percent = RearConfig.MIN_MOTION_AMPLITUDE_PERCENT + changed.getProgress();
+            draftConfig = draftConfig.toBuilder().motionAmplitudePercent(percent).build();
+            valMotionAmplitude.setText(draftConfig.motionAmplitudePercent + "%");
+            applyChangedConfig();
+            return;
+        }
         float scale = RearConfig.MIN_SCALE + seekScale.getProgress() / 100f;
         float ox = RearConfig.MIN_OFFSET_X + seekOffsetX.getProgress() / 100f;
         float oy = RearConfig.MIN_OFFSET_Y + seekOffsetY.getProgress() / 100f;
@@ -3620,9 +3884,11 @@ public final class SettingsActivity extends Activity {
             void onFramingReset();
         }
 
-        // Pure rear-screen aspect ratio (904x572) with cameras-only overlay from reference image
-        private static final float SCREEN_ASPECT_H_OVER_W = 572f / 904f;
+        // Default rear-screen aspect ratio (904x572) with cameras-only overlay from reference image
+        private static final float DEFAULT_ASPECT_H_OVER_W = 572f / 904f;
 
+        private float screenAspectHOverW = DEFAULT_ASPECT_H_OVER_W;
+        private CameraOverlayView cameraOverlayView;
         private final TextureView mirrorView;
         private final android.graphics.Matrix mirrorTransform = new android.graphics.Matrix();
         private final android.graphics.Matrix inverseMirrorTransform = new android.graphics.Matrix();
@@ -3672,7 +3938,8 @@ public final class SettingsActivity extends Activity {
             try (InputStream is = context.getAssets().open("rear_cameras_overlay.png")) {
                 Bitmap maskBmp = BitmapFactory.decodeStream(is);
                 if (maskBmp != null) {
-                    addView(new CameraOverlayView(context, maskBmp),
+                    cameraOverlayView = new CameraOverlayView(context, maskBmp);
+                    addView(cameraOverlayView,
                             new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
                 }
             } catch (Throwable ignored) {}
@@ -3701,6 +3968,19 @@ public final class SettingsActivity extends Activity {
                     return false;
                 }
             });
+        }
+
+        void setRearDimensions(int rw, int rh) {
+            if (rw <= 0 || rh <= 0) return;
+            float nextAspect = Math.max(0.35f, Math.min(2.0f, (float) rh / (float) rw));
+            if (cameraOverlayView != null) {
+                boolean isLegacy17ProAspect = Math.abs(nextAspect - DEFAULT_ASPECT_H_OVER_W) < 0.03f;
+                cameraOverlayView.setVisibility(isLegacy17ProAspect ? View.VISIBLE : View.GONE);
+            }
+            if (Math.abs(nextAspect - screenAspectHOverW) > 0.005f) {
+                screenAspectHOverW = nextAspect;
+                requestLayout();
+            }
         }
 
         void setMirrorActive(boolean active) {
@@ -3942,7 +4222,7 @@ public final class SettingsActivity extends Activity {
         @Override
         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
             int w = MeasureSpec.getSize(widthMeasureSpec);
-            int h = Math.round(w * SCREEN_ASPECT_H_OVER_W);
+            int h = Math.round(w * screenAspectHOverW);
             int hSpec = MeasureSpec.makeMeasureSpec(Math.max(100, h), MeasureSpec.EXACTLY);
             super.onMeasure(widthMeasureSpec, hSpec);
         }

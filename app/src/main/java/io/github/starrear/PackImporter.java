@@ -1,11 +1,14 @@
 package io.github.starrear;
 
 import android.content.Context;
+import android.content.res.AssetManager;
 import android.net.Uri;
+import android.util.AtomicFile;
 import android.util.Log;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.util.Locale;
 import java.util.zip.ZipEntry;
@@ -37,6 +40,45 @@ final class PackImporter {
     }
 
     private PackImporter() {}
+
+    static synchronized void installBundledDefaults(Context context) {
+        AssetManager assets = context.getAssets();
+        File root = CharacterPack.getRootDir(context);
+        String assetRoot = "default-packs";
+        try {
+            for (String entry : assets.list(assetRoot)) {
+                installBundledEntry(assets, assetRoot + "/" + entry, new File(root, entry));
+            }
+        } catch (IOException e) {
+            Log.e(TAG, "Cannot install bundled default packs", e);
+        }
+    }
+
+    private static void installBundledEntry(AssetManager assets, String source, File target)
+            throws IOException {
+        String[] children = assets.list(source);
+        if (children.length > 0) {
+            if (!target.isDirectory() && !target.mkdirs()) {
+                throw new IOException("Cannot create " + target);
+            }
+            for (String child : children) {
+                installBundledEntry(assets, source + "/" + child, new File(target, child));
+            }
+            return;
+        }
+        if (target.isFile()) return;
+        AtomicFile output = new AtomicFile(target);
+        try (InputStream input = assets.open(source)) {
+            FileOutputStream stream = output.startWrite();
+            try {
+                input.transferTo(stream);
+                output.finishWrite(stream);
+            } catch (IOException e) {
+                output.failWrite(stream);
+                throw e;
+            }
+        }
+    }
 
     static synchronized Result importZip(Context context, Uri uri) {
         return importZip(context, uri, null);

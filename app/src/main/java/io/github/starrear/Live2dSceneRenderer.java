@@ -57,7 +57,9 @@ public final class Live2dSceneRenderer implements SceneRenderer {
             java.util.concurrent.Executors.newSingleThreadExecutor();
     private static final String MODULE_PKG = "io.github.starrear";
     private static final int CAMERA_CUTOUT_PX = 296;
-    private static final float CAMERA_CUTOUT_FRACTION = CAMERA_CUTOUT_PX / 904f;
+    private static final int LEGACY_WIDTH = 904;
+    private static final int LEGACY_HEIGHT = 572;
+    private static final float CAMERA_CUTOUT_FRACTION = CAMERA_CUTOUT_PX / (float) LEGACY_WIDTH;
     private static final int PRIORITY_IDLE = 1;
     private static final int PRIORITY_NORMAL = 2;
     private static final int PRIORITY_FORCE = 3;
@@ -68,6 +70,16 @@ public final class Live2dSceneRenderer implements SceneRenderer {
     private int snapshotConfigVersion = -1;
     private int snapshotReloadToken = -1;
     private DisplayStateHub.RenderMode snapshotMode;
+    private boolean sceneValid;
+    private double sceneTimeSec = Double.NaN;
+    private boolean sceneAllowWave;
+    private boolean sceneSnapshotAllowed;
+    private boolean sceneCached;
+    private boolean sceneMusicWallpaper;
+    private DisplayStateHub.MusicWallpaper sceneWallpaper;
+    private int sceneConfigVersion = -1;
+    private int sceneReloadToken = -1;
+    private DisplayStateHub.RenderMode sceneMode = DisplayStateHub.RenderMode.PAUSED;
     private final BackgroundMediaRenderer bgMedia;
     private final MusicBackdropRenderer musicBackdrop;
     private final OverlayBadgeRenderer badgeRenderer = new OverlayBadgeRenderer();
@@ -109,9 +121,13 @@ public final class Live2dSceneRenderer implements SceneRenderer {
     private final CubismMatrix44 projection = CubismMatrix44.create();
     private final CubismMatrix44 mvp = CubismMatrix44.create();
 
-    private int viewWidth = 904;
-    private int viewHeight = 572;
+    private int viewWidth = LEGACY_WIDTH;
+    private int viewHeight = LEGACY_HEIGHT;
     private boolean projectionDirty = true;
+    private volatile int displayCutoutLeft = -1;
+    private volatile int displayCutoutTop = 0;
+    private volatile int displayCutoutRight = 0;
+    private volatile int displayCutoutBottom = 0;
     private double lastTimeSec = -1.0;
     private double lastAutoActionSec = -1.0;
     private double lastVoiceActiveSec = -1.0;
@@ -173,6 +189,8 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         appliedReloadToken = DisplayStateHub.getReloadToken();
         resetTransitionState();
         characterSnapshot.invalidate();
+        sceneValid = false;
+        sceneTimeSec = Double.NaN;
 
         try {
             ensureFrameworkStarted();
@@ -203,7 +221,7 @@ public final class Live2dSceneRenderer implements SceneRenderer {
             return;
         }
         if (sizeChanged) {
-            updateProjection(viewWidth, viewHeight, cutoutWidth());
+            updateProjection(viewWidth, viewHeight, effectiveCutoutLeft(), effectiveCutoutRight());
             projectionDirty = false;
         }
         if (l2dModel != null) {
@@ -217,6 +235,23 @@ public final class Live2dSceneRenderer implements SceneRenderer {
     @Override
     public void setMirrorPass(boolean mirror) {
         mirrorPass = mirror;
+    }
+
+    @Override
+    public void setDisplayCutout(int leftPx, int topPx, int rightPx, int bottomPx) {
+        int l = Math.max(0, leftPx);
+        int t = Math.max(0, topPx);
+        int r = Math.max(0, rightPx);
+        int b = Math.max(0, bottomPx);
+        if (displayCutoutLeft == l && displayCutoutTop == t
+                && displayCutoutRight == r && displayCutoutBottom == b) {
+            return;
+        }
+        displayCutoutLeft = l;
+        displayCutoutTop = t;
+        displayCutoutRight = r;
+        displayCutoutBottom = b;
+        projectionDirty = true;
     }
 
     @Override
@@ -260,6 +295,20 @@ public final class Live2dSceneRenderer implements SceneRenderer {
             }
         }
 
+        if (!sceneValid || timeSeconds != sceneTimeSec) {
+            updateScene(timeSeconds, mode, cfg, reloadToken);
+            sceneTimeSec = timeSeconds;
+            sceneValid = true;
+        }
+        submitFrame(cfg, mode);
+    }
+
+    /**
+     * Advances every per-frame simulation exactly once per scene instant. The rear and mirror passes
+     * of one tick share this result instead of stepping physics, spectrum and lip-sync twice (the
+     * second pass used to run with a degenerate 1 ms delta).
+     */
+    private void updateScene(double timeSeconds, DisplayStateHub.RenderMode mode, RearConfig cfg, int reloadToken) {
         boolean resumedFromPause = lastTimeSec >= 0.0 && (timeSeconds - lastTimeSec) > 0.35;
         float dt;
         if (lastTimeSec < 0.0 || resumedFromPause) {
@@ -355,14 +404,17 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         if (gaze != null) {
             if (cfg.duoEnabled && pack2 != null && l2dModel2 != null) {
                 float aspect = (float) viewWidth / (float) Math.max(1, viewHeight);
-                float touchModelX = (gaze.x * 2.0f - 1.0f) * aspect - CAMERA_CUTOUT_FRACTION * aspect;
+                float touchModelX = (gaze.x * 2.0f - 1.0f) * aspect - effectiveCutoutNetFraction() * aspect;
                 float x1 = (pack != null ? pack.offsetX : 0f) + cfg.offsetXDelta;
                 float x2 = pack2.offsetX + cfg.secondOffsetX;
                 gazeX1 = Math.max(-1f, Math.min(1f, (touchModelX - x1) * 1.15f));
                 gazeX2 = Math.max(-1f, Math.min(1f, (touchModelX - x2) * 1.15f));
             } else {
+                float leftFrac = effectiveLeftSafeFraction();
+                float rightFrac = effectiveRightSafeFraction();
+                float span = Math.max(0.2f, rightFrac - leftFrac);
                 gazeX1 = Math.max(-1f, Math.min(1f,
-                        (gaze.x - CAMERA_CUTOUT_FRACTION) / (1f - CAMERA_CUTOUT_FRACTION) * 2f - 1f));
+                        (gaze.x - leftFrac) / span * 2f - 1f));
                 gazeX2 = gazeX1;
             }
         }
@@ -379,6 +431,7 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         }
 
         boolean allowWave = (mode != DisplayStateHub.RenderMode.PAUSED);
+        sceneAllowWave = allowWave;
         boolean isAodMode = (mode == DisplayStateHub.RenderMode.AOD);
         // A recognized music session may start while the character is still speaking.
         boolean suppressWave = voiceCooldown && !musicWasPlayingBeforeVoice
@@ -407,23 +460,35 @@ public final class Live2dSceneRenderer implements SceneRenderer {
                 && !l2dModel.isPlayingInteraction()
                 && (l2dModel2 == null || !l2dModel2.isPlayingInteraction());
         int configVersion = DisplayStateHub.getConfigVersion();
+        sceneMusicWallpaper = wallpaper.active;
+        sceneWallpaper = wallpaper;
+        sceneSnapshotAllowed = snapshotAllowed;
+        sceneConfigVersion = configVersion;
+        sceneReloadToken = reloadToken;
+        sceneMode = mode;
         if (!mirrorPass && (!snapshotAllowed || snapshotConfigVersion != configVersion
                 || snapshotReloadToken != reloadToken || snapshotMode != mode)) {
             characterSnapshot.invalidate();
         }
         boolean cached = snapshotAllowed && characterSnapshot.matches(viewWidth, viewHeight);
+        sceneCached = cached;
         if (!cached) {
             float ambientScale = !isAodMode ? 1.0f : (cfg.dimFreeze ? 0.0f : 0.72f);
-            l2dModel.update(dt, physicsWeight, swayBlend, swayPhase, nodPhase, ambientScale, isAodSway, beatPulse, lip1, 0f);
+            float motionGain = (cfg.motionAmplitudePercent - 100) / 100f;
+            l2dModel.update(dt, physicsWeight, swayBlend, swayPhase, nodPhase, ambientScale,
+                    isAodSway, beatPulse, lip1, 0f, motionGain);
             if (l2dModel2 != null) {
-                l2dModel2.update(dt, currentPhysicsWeight, swayBlend * 0.88f, swayPhase + 0.85f, nodPhase + 0.42f, ambientScale, isAodSway, beatPulse, lip2, 2.1f);
+                l2dModel2.update(dt, physicsWeight, swayBlend * 0.88f, swayPhase + 0.85f,
+                        nodPhase + 0.42f, ambientScale, isAodSway, beatPulse, lip2, 2.1f, motionGain);
             }
         }
 
         boolean actPlaying = l2dModel.isPlayingInteraction()
                 || (l2dModel2 != null && l2dModel2.isPlayingInteraction());
         DisplayStateHub.setActionPlaying(actPlaying);
+    }
 
+    private void submitFrame(RearConfig cfg, DisplayStateHub.RenderMode mode) {
         // Clear full OLED surface including camera side with user-selected background color or custom media.
         GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
         GLES20.glViewport(0, 0, viewWidth, viewHeight);
@@ -441,27 +506,28 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         // background & lyric/wave transition smoothly between AOD levels and active levels
         float charBright = currentBrightness;
         float lyricWaveBright = currentLyricScale;
-        boolean musicWallpaper = wallpaper.active;
+        boolean musicWallpaper = sceneMusicWallpaper;
         if (musicWallpaper) {
-            musicBackdrop.drawBackdrop(cfg.bgColor, wallpaper, viewWidth, viewHeight, bgScale, (float) timeSeconds);
+            musicBackdrop.drawBackdrop(cfg.bgColor, sceneWallpaper, viewWidth, viewHeight, bgScale,
+                    (float) sceneTimeSec);
         } else {
             musicBackdrop.releaseLyrics();
             bgMedia.draw(viewWidth, viewHeight, bgScale);
         }
-        if (cfg.waveEnabled && allowWave) {
+        if (cfg.waveEnabled && sceneAllowWave) {
             float waveBlend = audioSpectrum.getMusicBlend() * (musicWallpaper ? 0.26f : 1f);
             bgMedia.drawWave(cfg.waveColor, audioSpectrum.getBands(),
                     audioSpectrum.getBassEnergy(), waveBlend, lyricWaveBright, viewWidth, viewHeight);
         }
-        if (musicWallpaper) musicBackdrop.drawLyrics(wallpaper, viewWidth, viewHeight, lyricWaveBright);
+        if (musicWallpaper) musicBackdrop.drawLyrics(sceneWallpaper, viewWidth, viewHeight, lyricWaveBright);
         if (projectionDirty) {
-            updateProjection(viewWidth, viewHeight, cutoutWidth());
+            updateProjection(viewWidth, viewHeight, effectiveCutoutLeft(), effectiveCutoutRight());
             projectionDirty = false;
         }
 
-        if (cached) {
+        if (!mirrorPass && sceneCached) {
             musicBackdrop.drawTextureQuad(characterSnapshot.texture(), charBright, 1f, -1f, true);
-        } else if (snapshotAllowed && characterSnapshot.begin(viewWidth, viewHeight)) {
+        } else if (!mirrorPass && sceneSnapshotAllowed && characterSnapshot.begin(viewWidth, viewHeight)) {
             boolean captured = false;
             try {
                 drawCharacters(1f, 1f);
@@ -469,9 +535,9 @@ public final class Live2dSceneRenderer implements SceneRenderer {
             } finally {
                 characterSnapshot.end(captured);
             }
-            snapshotConfigVersion = configVersion;
-            snapshotReloadToken = reloadToken;
-            snapshotMode = mode;
+            snapshotConfigVersion = sceneConfigVersion;
+            snapshotReloadToken = sceneReloadToken;
+            snapshotMode = sceneMode;
             musicBackdrop.drawTextureQuad(characterSnapshot.texture(), charBright, 1f, -1f, true);
         } else {
             drawCharacters(charBright, 1f);
@@ -484,6 +550,19 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         if (!firstFrameLogged) {
             firstFrameLogged = true;
             int glErr = GLES20.glGetError();
+            // Optional one-shot diagnostic for devices whose secondary screencap is black.
+            if (Log.isLoggable("RearMeshProbe", Log.DEBUG) && viewWidth >= 128 && viewHeight >= 128) {
+                java.nio.ByteBuffer pixels = java.nio.ByteBuffer.allocateDirect(128 * 128 * 4);
+                GLES20.glReadPixels((viewWidth - 128)/2, (viewHeight - 128)/2, 128, 128,
+                        GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixels);
+                int lit = 0, colored = 0;
+                for (int i = 0; i < pixels.capacity(); i += 4) {
+                    int red = pixels.get(i) & 255, green = pixels.get(i+1) & 255, blue = pixels.get(i+2) & 255;
+                    if (red + green + blue > 30) lit++;
+                    if (Math.max(red, Math.max(green, blue)) - Math.min(red, Math.min(green, blue)) > 16) colored++;
+                }
+                Log.d("RearMeshProbe", "Center 128x128 lit=" + lit + " colored=" + colored + " error=" + GLES20.glGetError());
+            }
             CubismModel cm = l2dModel.getModel();
             CubismRendererAndroid cra = l2dModel.getAndroidRenderer();
             float[] m = mvp.getArray();
@@ -553,7 +632,7 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         earlyTapSecond = false;
         if (cfg.duoEnabled && pack2 != null && l2dModel2 != null) {
             float aspect = (float) viewWidth / (float) Math.max(1, viewHeight);
-            float touchModelX = (tap.x * 2.0f - 1.0f) * aspect - CAMERA_CUTOUT_FRACTION * aspect;
+            float touchModelX = (tap.x * 2.0f - 1.0f) * aspect - effectiveCutoutNetFraction() * aspect;
             float x1 = pack.offsetX + cfg.offsetXDelta;
             float x2 = pack2.offsetX + cfg.secondOffsetX;
             earlyTapSecond = Math.abs(touchModelX - x2) < Math.abs(touchModelX - x1);
@@ -610,15 +689,19 @@ public final class Live2dSceneRenderer implements SceneRenderer {
 
     @Override
     public void onRelease() {
-        audioSpectrum.release();
-        voicePlayer.stop();
-        badgeRenderer.release();
-        characterSnapshot.release();
-        musicBackdrop.release();
-        bgMedia.release();
-        releaseSecondCharacter();
-        releaseNativeResources();
-        releaseErrorTexture();
+        try {
+            audioSpectrum.release();
+            voicePlayer.stop();
+            badgeRenderer.release();
+            characterSnapshot.release();
+            musicBackdrop.release();
+            bgMedia.release();
+            releaseSecondCharacter();
+            releaseNativeResources();
+            releaseErrorTexture();
+        } finally {
+            CubismShaderAndroid.deleteInstance();
+        }
     }
 
     private static String pickAllInteractionAction(CharacterPack p, int seq) {
@@ -704,9 +787,10 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         if (count == 0) return 0;
         GLES20.glGenTextures(count, targetIds, 0);
         int uploaded = 0;
+        int maxTexDim = Math.max(viewWidth, viewHeight) > 1024 ? 1024 : 768;
         for (int i = 0; i < count; i++) {
             File texFile = targetPack.textureFiles.get(i);
-            Bitmap bmp = decodeTextureDownsampled(texFile, 768);
+            Bitmap bmp = decodeTextureDownsampled(texFile, maxTexDim);
             if (bmp == null) continue;
             try {
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, targetIds[i]);
@@ -785,8 +869,8 @@ public final class Live2dSceneRenderer implements SceneRenderer {
             c.drawRect(0f, 0f, w, h, bgPaint);
 
             // Subtle decorative stars & soft glow
-            int safeLeft = Math.round(w * (CAMERA_CUTOUT_FRACTION + 0.04f));
-            int safeRight = Math.round(w * 0.96f);
+            int safeLeft = Math.round(w * (effectiveLeftSafeFraction() + 0.04f));
+            int safeRight = Math.round(w * (effectiveRightSafeFraction() - 0.04f));
             float cx = (safeLeft + safeRight) * 0.5f;
             float cy = h * 0.5f;
             android.graphics.Paint glowPaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
@@ -919,17 +1003,41 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         }
     }
 
-    private int cutoutWidth() {
-        if (viewWidth == 904) return CAMERA_CUTOUT_PX;
+    private boolean isLegacy17Pro() {
+        return viewWidth == LEGACY_WIDTH && viewHeight == LEGACY_HEIGHT;
+    }
+
+    private int effectiveCutoutLeft() {
+        if (isLegacy17Pro()) return CAMERA_CUTOUT_PX;
+        if (displayCutoutLeft > 0 || displayCutoutRight > 0) return Math.max(0, displayCutoutLeft);
         return Math.round(viewWidth * CAMERA_CUTOUT_FRACTION);
     }
 
-    private void updateProjection(int vw, int vh, int cutout) {
+    private int effectiveCutoutRight() {
+        if (isLegacy17Pro()) return 0;
+        if (displayCutoutLeft > 0 || displayCutoutRight > 0) return Math.max(0, displayCutoutRight);
+        return 0;
+    }
+
+    private float effectiveCutoutNetFraction() {
+        return (float) (effectiveCutoutLeft() - effectiveCutoutRight()) / (float) Math.max(1, viewWidth);
+    }
+
+    private float effectiveLeftSafeFraction() {
+        return (float) effectiveCutoutLeft() / (float) Math.max(1, viewWidth);
+    }
+
+    private float effectiveRightSafeFraction() {
+        return 1f - (float) effectiveCutoutRight() / (float) Math.max(1, viewWidth);
+    }
+
+    private void updateProjection(int vw, int vh, int cutoutLeft, int cutoutRight) {
         projection.loadIdentity();
         float aspect = (float) vw / (float) Math.max(1, vh);
         projection.scale(1.0f / aspect, 1.0f);
-        if (cutout > 0) {
-            projection.translateX((float) cutout / (float) vw);
+        int netCutout = cutoutLeft - cutoutRight;
+        if (netCutout != 0) {
+            projection.translateX((float) netCutout / (float) Math.max(1, vw));
         }
     }
 
@@ -994,9 +1102,10 @@ public final class Live2dSceneRenderer implements SceneRenderer {
 
         GLES20.glGenTextures(glTextureCount, glTextures, 0);
         CubismRendererAndroid renderer = l2dModel.getAndroidRenderer();
+        int maxTexDim = Math.max(viewWidth, viewHeight) > 1024 ? 1024 : 768;
         for (int i = 0; i < glTextureCount; i++) {
             File texFile = files.get(i);
-            Bitmap bmp = decodeTextureDownsampled(texFile, 768);
+            Bitmap bmp = decodeTextureDownsampled(texFile, maxTexDim);
             if (bmp == null) {
                 throw new IOException("Failed to decode texture: " + texFile);
             }
@@ -1195,6 +1304,9 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         private CubismPhysics physics;
         private int[] physicsParamIndices = new int[0];
         private float[] physicsParamSnapshot = new float[0];
+        private float[] motionNeutral;
+        private float[] motionMin;
+        private float[] motionMax;
         private int idxMouthOpenY = -1;
         private int idxAngleX = -1;
         private int idxAngleY = -1;
@@ -1297,6 +1409,7 @@ public final class Live2dSceneRenderer implements SceneRenderer {
             setupRenderer(renderer);
             getAndroidRenderer().setDrawableClippingMaskBufferSize(256.0f, 256.0f);
             getAndroidRenderer().setAnisotropy(0.0f);
+            cmInit.enableRearMesh(mocBytes);
         }
 
         private static Set<String> extractPhysicsOutputParamIds(byte[] physBytes) throws Exception {
@@ -1431,7 +1544,7 @@ public final class Live2dSceneRenderer implements SceneRenderer {
 
         void update(float deltaTimeSeconds, float livePhysicsWeight,
                     float swayBlend, float swayPhase, float nodPhase, float ambientScale, boolean isAodSway,
-                    float beatPulse, float lipSyncLevel, float phaseOffset) {
+                    float beatPulse, float lipSyncLevel, float phaseOffset, float motionGain) {
             CubismModel m = getModel();
             if (m == null) return;
 
@@ -1603,11 +1716,14 @@ public final class Live2dSceneRenderer implements SceneRenderer {
             }
 
             if (physics != null && livePhysicsWeight > 0.001f) {
-                for (int i = 0; i < physicsParamIndices.length; i++) {
-                    physicsParamSnapshot[i] = m.getParameterValue(physicsParamIndices[i]);
+                boolean blendPhysics = livePhysicsWeight < 0.999f;
+                if (blendPhysics) {
+                    for (int i = 0; i < physicsParamIndices.length; i++) {
+                        physicsParamSnapshot[i] = m.getParameterValue(physicsParamIndices[i]);
+                    }
                 }
                 physics.evaluate(m, deltaTimeSeconds);
-                if (livePhysicsWeight < 0.999f) {
+                if (blendPhysics) {
                     for (int i = 0; i < physicsParamIndices.length; i++) {
                         int idx = physicsParamIndices[i];
                         float liveVal = m.getParameterValue(idx);
@@ -1617,7 +1733,41 @@ public final class Live2dSceneRenderer implements SceneRenderer {
                 }
             }
 
+            if (motionGain != 0f) {
+                if (motionNeutral == null) captureMotionRanges(m);
+                // Apply only to the rendered pose. The motion state saved above stays unscaled.
+                for (int i = 0; i < motionNeutral.length; i++) {
+                    if (motionMin[i] >= motionMax[i] || (i == idxMouthOpenY && lipSyncLevel > 0.005f)) {
+                        continue;
+                    }
+                    float original = m.getParameterValue(i);
+                    float scaled = scaleMotion(original, motionNeutral[i], motionMin[i], motionMax[i], motionGain);
+                    if (scaled != original) m.setParameterValue(i, scaled);
+                }
+            }
             m.update();
+        }
+
+        private void captureMotionRanges(CubismModel model) {
+            int count = model.getParameterCount();
+            motionNeutral = new float[count];
+            motionMin = new float[count];
+            motionMax = new float[count];
+            for (int i = 0; i < count; i++) {
+                if (model.isRepeat(i)) continue;
+                motionNeutral[i] = model.getParameterDefaultValue(i);
+                motionMin[i] = model.getParameterMinimumValue(i);
+                motionMax[i] = model.getParameterMaximumValue(i);
+            }
+        }
+
+        private static float scaleMotion(float value, float neutral, float min, float max, float gain) {
+            float delta = value - neutral;
+            float range = delta < 0f ? neutral - min : max - neutral;
+            if (range <= 0f || Math.abs(delta) >= range) return value;
+            float progress = delta / range;
+            float squared = progress * progress;
+            return value + delta * gain * (1f - squared * squared);
         }
 
         void draw(CubismMatrix44 vpMatrix) {
@@ -1757,6 +1907,7 @@ public final class Live2dSceneRenderer implements SceneRenderer {
         }
 
         void releaseModel() {
+            if (getModel() != null) getModel().releaseRearMesh();
             physics = null;
             physicsParamIndices = new int[0];
             physicsParamSnapshot = new float[0];

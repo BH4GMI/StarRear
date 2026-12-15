@@ -67,6 +67,8 @@ final class OverlayBadgeRenderer {
     private int lastTimeY100 = 0;
     private long cachedMinuteBucket = -1L;
     private String cachedTimeText = "";
+    private int lastTexW = 0;
+    private int lastTexH = 0;
 
     OverlayBadgeRenderer() {
         quadBuf = ByteBuffer.allocateDirect(QUAD.length * 4)
@@ -109,7 +111,20 @@ final class OverlayBadgeRenderer {
         int timeX100 = Math.round(cfg.badgeTimeX * 100f);
         int timeY100 = Math.round(cfg.badgeTimeY * 100f);
 
+        int vw = Math.max(1, viewW);
+        int vh = Math.max(1, viewH);
+        int bw, bh;
+        if (vw >= vh) {
+            bw = 904;
+            bh = Math.max(64, Math.round(904f * vh / vw));
+        } else {
+            bh = 904;
+            bw = Math.max(64, Math.round(904f * vw / vh));
+        }
+
         boolean dirty = texId == 0
+                || lastTexW == 0 || lastTexH == 0
+                || Math.abs(bw - lastTexW) > 4 || Math.abs(bh - lastTexH) > 4
                 || showName != lastShowName
                 || showTime != lastShowTime
                 || cfg.badgeNameColor != lastNameColor
@@ -124,7 +139,9 @@ final class OverlayBadgeRenderer {
                 || !timeText.equals(lastTimeText);
 
         if (dirty) {
-            uploadBadgeTexture(cfg, nameText, timeText, 904, 572);
+            uploadBadgeTexture(cfg, nameText, timeText, bw, bh);
+            lastTexW = bw;
+            lastTexH = bh;
             lastShowName = showName;
             lastNameText = nameText;
             lastNameColor = cfg.badgeNameColor;
@@ -265,6 +282,8 @@ final class OverlayBadgeRenderer {
         lastTimeText = "";
         lastShowName = false;
         lastShowTime = false;
+        lastTexW = 0;
+        lastTexH = 0;
     }
 
     private int ensureProgram() {

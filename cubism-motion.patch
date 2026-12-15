@@ -1,0 +1,41 @@
+--- a/sdk/CubismSdkForJava-5-r.5/Framework/framework/src/main/java/com/live2d/sdk/cubism/framework/motion/CubismMotion.java
++++ b/sdk/CubismSdkForJava-5-r.5/Framework/framework/src/main/java/com/live2d/sdk/cubism/framework/motion/CubismMotion.java
+@@ -422,4 +422,5 @@
+         }
+ 
++        boolean sampled = rearMotion != null && rearMotion.update(time, isCorrection, duration);
+         List<CubismMotionCurve> curves = motionData.curves;
+ 
+@@ -442,5 +443,5 @@
+ 
+             // Evaluate curve and call handler.
+-            value = evaluateCurve(motionData, i, time, isCorrection, duration);
++            value = sampled ? rearMotion.value(i) : evaluateCurve(motionData, i, time, isCorrection, duration);
+ 
+             if (curve.id.equals(modelCurveIdEyeBlink)) {
+@@ -483,5 +484,5 @@
+ 
+             // Evaluate curve and apply value.
+-            value = evaluateCurve(motionData, i, time, isCorrection, duration);
++            value = sampled ? rearMotion.value(i) : evaluateCurve(motionData, i, time, isCorrection, duration);
+ 
+             if (isUpdatedEyeBlink) {
+@@ -619,5 +620,5 @@
+ 
+             // Evaluate curve and apply value.
+-            value = evaluateCurve(motionData, i, time, isCorrection, duration);
++            value = sampled ? rearMotion.value(i) : evaluateCurve(motionData, i, time, isCorrection, duration);
+             model.setParameterValue(parameterIndex, value);
+         }
+@@ -996,4 +997,5 @@
+         }
+ 
++        rearMotion = RearMotion.compile(motionData, areBeziersRestricted || USE_OLD_BEZIERS_CURVE_MOTION);
+         for (int userdatacount = 0; userdatacount < json.getEventCount(); ++userdatacount) {
+             motionData.events.get(userdatacount).fireTime = json.getEventTime(userdatacount);
+@@ -1186,4 +1188,5 @@
+      * actual motion data itself
+      */
++    private RearMotion rearMotion;
+     private CubismMotionData motionData;
+     /**

@@ -50,6 +50,8 @@ flowchart LR
    ├── Core/android/Live2DCubismCore.aar
    └── Framework/framework/src/main/java/...
    ```
+   本工作区使用已加入视口裁剪和 GL 状态缓存的定制 Framework。恢复到本轮优化前的定制版时，在工程根目录执行 `git apply --check cubism-rear.patch`，检查通过后执行 `git apply cubism-rear.patch`。用 `git apply --reverse --check cubism-rear.patch` 可确认补丁已生效。补丁仅包含本轮增量，官方原版缺少此前的定制接口。
+   动作模块另需 `cubism-motion.patch`，可用相同方式检查和应用。安装 Android NDK 28.0.13004108、Rust 稳定版和 `rustup target add aarch64-linux-android`。首次离线构建前运行 `cargo fetch --locked --manifest-path native/Cargo.toml`，Gradle 会编译并打包 arm64 动作库。
 2. *(可选)* 复制 `keystore.properties.example` 为 `keystore.properties` 配置正式签名。
 3. 执行构建脚本：
    ```powershell
@@ -59,6 +61,14 @@ flowchart LR
    # Release 构建
    .\build.ps1 -Release
    ```
+
+## Rust 动作与 Core 对照
+
+应用保留官方 Cubism Core 用于模型初始化和首帧对照。另需应用 `cubism-mesh.patch`。普通模型通过首帧顶点、透明度、颜色与排序校验后使用本地 Mocari 更新网格，含离屏节点的模型、校验失败或运行异常时继续使用官方 Core。Rust 在每个动作加载时接收连续的曲线数据，播放时每个活动动作只需一次 JNI 调用。非受限贝塞尔曲线、退化时间段或原生库不可用时沿用 SDK 求值。每份已编译动作额外缓存每条曲线 16 字节、每段 28 字节，随动作一起释放。
+
+在工程根目录运行 `cargo test --manifest-path native/Cargo.toml`。Debug 构建后，设置 JDK 21 的 `JAVA_HOME`，执行 `./checks/motion.ps1` 在手机上对照两套内置动作。测试会临时推送 APK 和动作文件，使用独立的 Android 运行时进程，无需安装。
+
+[Mocari 优化实验](checks/core/README.md) 同时保留 crates.io 的原版和本地修改版，用于桌面模型回归与 Android 真机三方对照。应用只链接本地修改版，原版仅供测试。
 
 ## 资源包目录结构（`.zip`）
 

@@ -12,14 +12,17 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.view.Display;
+import android.view.DisplayCutout;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.TextureView;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.WindowInsets;
 
-import java.util.Locale;
+import java.util.ArrayDeque;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -35,11 +38,14 @@ public final class RearGlTextureView extends TextureView
         implements TextureView.SurfaceTextureListener, DisplayStateHub.Listener {
     private static final String TAG = "星羽背屏";
     private static final int MAX_SURFACE_RECOVERY_ATTEMPTS = 6;
-    private static final long PREDECESSOR_JOIN_TIMEOUT_MS = 3000L;
+    private static final long MIRROR_FRAME_BUDGET_NS = 1_000_000_000L / 30L;
     private static final ExecutorService STATUS_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final AtomicBoolean STATUS_IN_FLIGHT = new AtomicBoolean();
 
     private static volatile RearGlTextureView activeHostView;
+    private static final Object RENDER_LOCK = new Object();
+    private static final ArrayDeque<RearGlTextureView> AVAILABLE_HOSTS = new ArrayDeque<>();
+    private static RenderThread lastRenderThread;
     private static final Object MIRROR_LOCK = new Object();
     private static volatile Surface pendingMirrorSurface;
     private static volatile int pendingMirrorW = 0;
@@ -66,10 +72,11 @@ public final class RearGlTextureView extends TextureView
     }
 
     private final SceneRenderer renderer;
-    private final Object lock = new Object();
     private RenderThread renderThread;
-    private RenderThread lastRenderThread;
     private final Map<SurfaceTexture, RenderThread> surfaceThreads = new HashMap<>();
+    private SurfaceTexture availableSurface;
+    private int surfaceWidth;
+    private int surfaceHeight;
     private int surfaceRecoveryAttempts;
     private volatile boolean viewVisible = true;
     private volatile boolean attached = false;
@@ -83,7 +90,6 @@ public final class RearGlTextureView extends TextureView
     public RearGlTextureView(Context context, SceneRenderer renderer) {
         super(context);
         this.renderer = renderer;
-        activeHostView = this;
         setOpaque(true);
         setSurfaceTextureListener(this);
     }
@@ -95,6 +101,39 @@ public final class RearGlTextureView extends TextureView
         registerPhysicalDisplayListener();
         DisplayStateHub.addListener(this);
         wakeRenderThread();
+    }
+
+    @Override
+    public WindowInsets onApplyWindowInsets(WindowInsets insets) {
+        if (insets != null) {
+            DisplayCutout cutout = insets.getDisplayCutout();
+            if (cutout != null) {
+                renderer.setDisplayCutout(cutout.getSafeInsetLeft(), cutout.getSafeInsetTop(),
+                        cutout.getSafeInsetRight(), cutout.getSafeInsetBottom());
+            } else {
+                syncDisplayCutout(getDisplay());
+            }
+        } else {
+            syncDisplayCutout(getDisplay());
+        }
+        return super.onApplyWindowInsets(insets);
+    }
+
+    private void syncDisplayCutout(Display d) {
+        try {
+            DisplayCutout cutout = null;
+            WindowInsets wi = getRootWindowInsets();
+            if (wi != null) cutout = wi.getDisplayCutout();
+            if (cutout == null && d != null) {
+                try {
+                    cutout = d.getCutout();
+                } catch (Throwable ignored) {}
+            }
+            if (cutout != null) {
+                renderer.setDisplayCutout(cutout.getSafeInsetLeft(), cutout.getSafeInsetTop(),
+                        cutout.getSafeInsetRight(), cutout.getSafeInsetBottom());
+            }
+        } catch (Throwable ignored) {}
     }
 
     @Override
@@ -167,14 +206,19 @@ public final class RearGlTextureView extends TextureView
         wakeRenderThread();
     }
 
+    boolean isReleased() {
+        return released;
+    }
+
     public void release() {
-        released = true;
-        if (activeHostView == this) {
-            activeHostView = null;
+        synchronized (RENDER_LOCK) {
+            released = true;
+            AVAILABLE_HOSTS.remove(this);
+            availableSurface = null;
+            updateActiveHost();
         }
         unregisterPhysicalDisplayListener();
         DisplayStateHub.removeListener(this);
-        stopThread();
     }
 
     private void registerPhysicalDisplayListener() {
@@ -183,6 +227,27 @@ public final class RearGlTextureView extends TextureView
             final Display d = getDisplay();
             attachedDisplay = d;
             if (d == null) return;
+            syncDisplayCutout(d);
+            try {
+                Display.Mode mode = d.getMode();
+                int modeW = mode != null ? mode.getPhysicalWidth() : -1;
+                int modeH = mode != null ? mode.getPhysicalHeight() : -1;
+                DisplayCutout cutout = null;
+                WindowInsets wi = getRootWindowInsets();
+                if (wi != null) cutout = wi.getDisplayCutout();
+                if (cutout == null) {
+                    try { cutout = d.getCutout(); } catch (Throwable ignored) {}
+                }
+                String cutoutStr = cutout == null ? "none"
+                        : cutout.getSafeInsetLeft() + "/" + cutout.getSafeInsetTop()
+                        + "/" + cutout.getSafeInsetRight() + "/" + cutout.getSafeInsetBottom();
+                Log.i(TAG, "Attached rear display: id=" + d.getDisplayId()
+                        + " mode=" + modeW + "x" + modeH
+                        + " cutout(L/T/R/B)=" + cutoutStr);
+                HostDiagnostics.event("display", "id=" + d.getDisplayId()
+                        + " mode=" + modeW + "x" + modeH + " cutout=" + cutoutStr);
+                HostDiagnostics.report(getContext());
+            } catch (Throwable ignored) {}
             final int targetId = d.getDisplayId();
             DisplayStateHub.syncPhysicalDisplayState(d.getState());
             DisplayManager dm = (DisplayManager) getContext().getSystemService(Context.DISPLAY_SERVICE);
@@ -201,6 +266,7 @@ public final class RearGlTextureView extends TextureView
                     Display cur = displayManager != null ? displayManager.getDisplay(targetId) : null;
                     if (cur != null) {
                         attachedDisplay = cur;
+                        syncDisplayCutout(cur);
                         int state = cur.getState();
                         if (state == Display.STATE_OFF || state == Display.STATE_DOZE
                                 || state == Display.STATE_DOZE_SUSPEND) {
@@ -231,40 +297,68 @@ public final class RearGlTextureView extends TextureView
 
     @Override
     public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
-        if (released) return;
-        stopThread();
-        surfaceRecoveryAttempts = 0;
-        startThread(surface, width, height);
+        synchronized (RENDER_LOCK) {
+            if (released) return;
+            if (activeHostView == this) {
+                stopThread();
+                activeHostView = null;
+            }
+            availableSurface = surface;
+            surfaceWidth = width;
+            surfaceHeight = height;
+            AVAILABLE_HOSTS.remove(this);
+            AVAILABLE_HOSTS.addLast(this);
+            updateActiveHost();
+        }
         Log.i(TAG, "Surface available: " + width + "x" + height);
+        HostDiagnostics.event("render", "surfaceAvailable " + width + "x" + height);
+        HostDiagnostics.report(getContext());
+    }
+
+    // Cubism's shader cache and the mirror producer must have one EGL owner.
+    // The previous view can keep its last frame during the host's transition.
+    private static void updateActiveHost() {
+        RearGlTextureView next = AVAILABLE_HOSTS.peekLast();
+        if (activeHostView == next) return;
+        if (activeHostView != null) activeHostView.stopThread();
+        activeHostView = next;
+        if (next != null) {
+            next.surfaceRecoveryAttempts = 0;
+            next.startThread(next.availableSurface, next.surfaceWidth, next.surfaceHeight);
+        }
     }
 
     private void startThread(SurfaceTexture surface, int width, int height) {
-        synchronized (lock) {
-            renderThread = new RenderThread(surface, width, height, lastRenderThread);
-            lastRenderThread = renderThread;
-            surfaceThreads.put(surface, renderThread);
-            renderThread.start();
-        }
+        renderThread = new RenderThread(surface, width, height, lastRenderThread);
+        lastRenderThread = renderThread;
+        surfaceThreads.put(surface, renderThread);
+        renderThread.start();
     }
 
     @Override
     public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {
-        synchronized (lock) {
-            if (renderThread != null) {
-                renderThread.updateSize(width, height);
-            }
+        synchronized (RENDER_LOCK) {
+            if (availableSurface != surface) return;
+            surfaceWidth = width;
+            surfaceHeight = height;
+            if (renderThread != null) renderThread.updateSize(width, height);
         }
     }
 
     @Override
     public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
-        synchronized (lock) {
+        synchronized (RENDER_LOCK) {
             RenderThread owner = surfaceThreads.get(surface);
-            if (owner == null) return true;
-            if (renderThread == owner) renderThread = null;
-            owner.releaseSurfaceOnExit = true;
-            owner.requestStop();
-            return false;
+            if (owner != null) {
+                owner.releaseSurfaceOnExit = true;
+                owner.requestStop();
+            }
+            if (availableSurface == surface) {
+                availableSurface = null;
+                AVAILABLE_HOSTS.remove(this);
+                updateActiveHost();
+            }
+            return owner == null;
         }
     }
 
@@ -272,15 +366,13 @@ public final class RearGlTextureView extends TextureView
     public void onSurfaceTextureUpdated(SurfaceTexture surface) {}
 
     private void stopThread() {
-        synchronized (lock) {
-            RenderThread t = renderThread;
-            renderThread = null;
-            if (t != null) t.requestStop();
-        }
+        RenderThread t = renderThread;
+        renderThread = null;
+        if (t != null) t.requestStop();
     }
 
     private void wakeRenderThread() {
-        synchronized (lock) {
+        synchronized (RENDER_LOCK) {
             if (renderThread != null) {
                 renderThread.wake();
             }
@@ -324,7 +416,6 @@ public final class RearGlTextureView extends TextureView
         private volatile boolean running = true;
         private int width;
         private int height;
-        private boolean sizeDirty = true;
 
         private EGLDisplay eglDisplay = EGL14.EGL_NO_DISPLAY;
         private EGLConfig eglConfig = null;
@@ -335,6 +426,11 @@ public final class RearGlTextureView extends TextureView
         private int boundMirrorGen = -1;
         private int boundMirrorW = 0;
         private int boundMirrorH = 0;
+        private long rearDueNs;
+        private long mirrorDueNs;
+        private DisplayStateHub.RenderMode pacingMode;
+        private int pacingFps = -1;
+        private boolean mirrorWasActive;
 
         RenderThread(SurfaceTexture surfaceTexture, int width, int height, RenderThread predecessor) {
             super("RearNativeGL");
@@ -348,7 +444,6 @@ public final class RearGlTextureView extends TextureView
             synchronized (threadLock) {
                 width = w;
                 height = h;
-                sizeDirty = true;
                 threadLock.notifyAll();
             }
         }
@@ -369,17 +464,15 @@ public final class RearGlTextureView extends TextureView
             boolean rendererInitialized = false;
             try {
                 if (predecessor != null) {
-                    predecessor.join(PREDECESSOR_JOIN_TIMEOUT_MS);
-                    if (predecessor.isAlive()) {
-                        Log.w(TAG, "Previous render thread did not exit within "
-                                + PREDECESSOR_JOIN_TIMEOUT_MS + "ms; aborting start");
-                        return;
-                    }
+                    predecessor.join();
                     predecessor = null;
                 }
                 if (!running || released) return;
                 if (!initEgl()) {
                     Log.e(TAG, "EGL init failed: 0x" + Integer.toHexString(EGL14.eglGetError()));
+                    HostDiagnostics.event("render", "EGL init failed: 0x"
+                            + Integer.toHexString(EGL14.eglGetError()));
+                    HostDiagnostics.report(getContext());
                     return;
                 }
                 rendererInitialized = true;
@@ -429,18 +522,46 @@ public final class RearGlTextureView extends TextureView
                         continue;
                     }
 
+                    long rearBudgetNs = mainShouldRender ? DisplayStateHub.getFrameBudgetNs(mode) : 0L;
+                    if (mainShouldRender && mode == DisplayStateHub.RenderMode.AOD
+                            && renderer.isAodBackgroundFading()) {
+                        rearBudgetNs = Math.min(rearBudgetNs, MIRROR_FRAME_BUDGET_NS);
+                    }
+                    if (mainShouldRender && rearBudgetNs <= 0L) {
+                        rearBudgetNs = 1_000_000_000L / Math.max(1, targetFps);
+                    }
+                    if (mode != pacingMode || targetFps != pacingFps) {
+                        pacingMode = mode;
+                        pacingFps = targetFps;
+                        rearDueNs = 0L;
+                    }
+                    if (mirrorActive && !mirrorWasActive) {
+                        mirrorDueNs = 0L;
+                    }
+                    mirrorWasActive = mirrorActive;
+
                     long frameStartNs = System.nanoTime();
+                    boolean drawMain = mainShouldRender && frameStartNs >= rearDueNs;
+                    boolean drawMirror = mirrorActive && frameStartNs >= mirrorDueNs;
+                    if (!drawMain && !drawMirror) {
+                        long nextDueNs = mainShouldRender ? rearDueNs : Long.MAX_VALUE;
+                        if (mirrorActive) nextDueNs = Math.min(nextDueNs, mirrorDueNs);
+                        if (nextDueNs == Long.MAX_VALUE) {
+                            nextDueNs = frameStartNs + 500_000_000L;
+                        }
+                        if (sleepUntil(nextDueNs, mode, targetFps)) {
+                            rearDueNs = 0L;
+                        }
+                        continue;
+                    }
                     int w, h;
-                    boolean resized;
                     synchronized (threadLock) {
                         w = width;
                         h = height;
-                        resized = sizeDirty;
-                        sizeDirty = false;
                     }
                     double timeSec = (frameStartNs - startNs) / 1_000_000_000.0;
 
-                    if (mainShouldRender) {
+                    if (drawMain) {
                         if (currentEglSurface != eglSurface) {
                             if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
                                 throw new IllegalStateException("Rear EGL bind failed: 0x"
@@ -448,9 +569,7 @@ public final class RearGlTextureView extends TextureView
                             }
                             currentEglSurface = eglSurface;
                         }
-                        if (resized) {
-                            renderer.onSurfaceChanged(w, h);
-                        }
+                        renderer.onSurfaceChanged(w, h);
                         long drawStartNs = measure ? System.nanoTime() : 0L;
                         try {
                             renderer.onDrawFrame(timeSec, mode);
@@ -472,10 +591,18 @@ public final class RearGlTextureView extends TextureView
                             mainFrameSubmitted = true;
                             surfaceRecoveryAttempts = 0;
                             Log.i(TAG, "First frame submitted to rear surface: " + w + "x" + h);
+                            HostDiagnostics.event("render", "firstFrame " + w + "x" + h
+                                    + " mode=" + mode.name());
+                            HostDiagnostics.report(getContext());
+                            reportStatusSafe(String.format(Locale.ROOT,
+                                    "mode=%s target=%d actual=%.1f mirror=%.1f size=%dx%d char=%s",
+                                    mode.name(), targetFps, (double) targetFps, 0.0,
+                                    w, h, DisplayStateHub.getConfig().activeCharacter));
                         }
+                        rearDueNs = Math.max(System.nanoTime(), frameStartNs + rearBudgetNs);
                     }
 
-                    if (mirrorActive) {
+                    if (drawMirror) {
                         boolean mirrorOk = false;
                         if (EGL14.eglMakeCurrent(eglDisplay, mirrorEglSurface, mirrorEglSurface, eglContext)) {
                             currentEglSurface = mirrorEglSurface;
@@ -520,15 +647,17 @@ public final class RearGlTextureView extends TextureView
                             }
                         }
                         renderer.onSurfaceChanged(w, h);
+                        mirrorDueNs = Math.max(System.nanoTime(), frameStartNs + MIRROR_FRAME_BUDGET_NS);
                     }
 
-                    long nowNs = System.nanoTime();
-                    if (nowNs - statWindowStartNs >= 10_000_000_000L) {
-                        double fps = statFrames * 1_000_000_000.0 / (nowNs - statWindowStartNs);
-                        double mirrorFps = statMirrorFrames * 1_000_000_000.0 / (nowNs - statWindowStartNs);
+                    long statNowNs = System.nanoTime();
+                    if (statNowNs - statWindowStartNs >= 10_000_000_000L) {
+                        double fps = statFrames * 1_000_000_000.0 / (statNowNs - statWindowStartNs);
+                        double mirrorFps = statMirrorFrames * 1_000_000_000.0 / (statNowNs - statWindowStartNs);
                         RearConfig curCfg = DisplayStateHub.getConfig();
-                        String heartbeat = String.format("mode=%s target=%d actual=%.1f mirror=%.1f char=%s",
-                                mode.name(), targetFps, fps, mirrorFps, curCfg.activeCharacter);
+                        String heartbeat = String.format(Locale.ROOT,
+                                "mode=%s target=%d actual=%.1f mirror=%.1f size=%dx%d char=%s",
+                                mode.name(), targetFps, fps, mirrorFps, w, h, curCfg.activeCharacter);
                         if (curCfg.debugLogEnabled) {
                             Log.i(TAG, "Render heartbeat: " + heartbeat);
                             if (measure) {
@@ -538,55 +667,28 @@ public final class RearGlTextureView extends TextureView
                             }
                         }
                         reportStatusSafe(heartbeat);
-                        statWindowStartNs = nowNs;
+                        statWindowStartNs = statNowNs;
                         statFrames = 0;
                         statMirrorFrames = 0;
                         rearTimings.reset();
                         mirrorTimings.reset();
                     }
 
-                    long frameBudgetNs = (!mainShouldRender && mirrorActive)
-                            ? (1_000_000_000L / 30L)
-                            : DisplayStateHub.getFrameBudgetNs(mode);
-                    if (mode == DisplayStateHub.RenderMode.AOD && renderer.isAodBackgroundFading()) {
-                        frameBudgetNs = Math.min(frameBudgetNs, 1_000_000_000L / 30L);
+                    long nextDueNs = mainShouldRender ? rearDueNs : Long.MAX_VALUE;
+                    if (mirrorActive) {
+                        nextDueNs = Math.min(nextDueNs, mirrorDueNs);
                     }
-                    if (frameBudgetNs <= 0L) {
-                        frameBudgetNs = 1_000_000_000L / Math.max(1, Math.max(targetFps, mirrorActive ? 30 : 1));
+                    if (nextDueNs == Long.MAX_VALUE) {
+                        nextDueNs = statNowNs + 500_000_000L;
                     }
-                    long deadlineNs = frameStartNs + frameBudgetNs;
-                    int sleptTargetFps = targetFps;
-                    int sleptCfgVer = DisplayStateHub.getConfigVersion();
-                    int sleptEventTok = DisplayStateHub.getEventActionToken();
-                    DisplayStateHub.MusicWallpaper sleptWallpaper = DisplayStateHub.getMusicWallpaper();
-                    while (running && !released) {
-                        long remNs = deadlineNs - System.nanoTime();
-                        if (remNs <= 1_000_000L) {
-                            break;
-                        }
-                        if (DisplayStateHub.getEffectiveMode() != mode
-                                || DisplayStateHub.getTargetFps(mode) != sleptTargetFps
-                                || DisplayStateHub.getConfigVersion() != sleptCfgVer
-                                || DisplayStateHub.getEventActionToken() != sleptEventTok
-                                || DisplayStateHub.getMusicWallpaper() != sleptWallpaper) {
-                            break;
-                        }
-                        long sleepMs = remNs / 1_000_000L;
-                        int sleepRemNs = (int) (remNs % 1_000_000L);
-                        synchronized (threadLock) {
-                            if (running && !released) {
-                                try {
-                                    threadLock.wait(sleepMs, sleepRemNs);
-                                } catch (InterruptedException ignored) {
-                                    running = false;
-                                    break;
-                                }
-                            }
-                        }
+                    if (sleepUntil(nextDueNs, mode, targetFps)) {
+                        rearDueNs = 0L;
                     }
                 }
             } catch (Throwable t) {
                 Log.e(TAG, "Render loop crashed", t);
+                HostDiagnostics.event("render", "renderLoopCrash: " + t);
+                HostDiagnostics.report(getContext());
             } finally {
                 if (rendererInitialized) {
                     try {
@@ -596,7 +698,7 @@ public final class RearGlTextureView extends TextureView
                 try {
                     releaseEgl();
                 } finally {
-                    synchronized (lock) {
+                    synchronized (RENDER_LOCK) {
                         surfaceThreads.remove(surfaceTexture, this);
                         if (releaseSurfaceOnExit) surfaceTexture.release();
                         if (lastRenderThread == this) lastRenderThread = null;
@@ -609,7 +711,7 @@ public final class RearGlTextureView extends TextureView
                     } else {
                         long backoffMs = Math.min(3000L, 350L << Math.min(3, surfaceRecoveryAttempts));
                         postDelayed(() -> {
-                            synchronized (lock) {
+                            synchronized (RENDER_LOCK) {
                                 if (renderThread != this || released || !attached
                                         || !isAvailable() || getSurfaceTexture() != surfaceTexture) return;
                                 surfaceRecoveryAttempts++;
@@ -724,6 +826,40 @@ public final class RearGlTextureView extends TextureView
             }
         }
 
+        private boolean sleepUntil(long deadlineNs, DisplayStateHub.RenderMode mode, int targetFps) {
+            int sleptCfgVer = DisplayStateHub.getConfigVersion();
+            int sleptEventTok = DisplayStateHub.getEventActionToken();
+            DisplayStateHub.MusicWallpaper sleptWallpaper = DisplayStateHub.getMusicWallpaper();
+            int sleptMirrorGen = pendingMirrorGen;
+            while (running && !released) {
+                long remNs = deadlineNs - System.nanoTime();
+                if (remNs <= 1_000_000L) {
+                    return false;
+                }
+                if (DisplayStateHub.getEffectiveMode() != mode
+                        || DisplayStateHub.getTargetFps(mode) != targetFps
+                        || DisplayStateHub.getConfigVersion() != sleptCfgVer
+                        || DisplayStateHub.getEventActionToken() != sleptEventTok
+                        || DisplayStateHub.getMusicWallpaper() != sleptWallpaper
+                        || pendingMirrorGen != sleptMirrorGen) {
+                    return true;
+                }
+                long sleepMs = remNs / 1_000_000L;
+                int sleepRemNs = (int) (remNs % 1_000_000L);
+                synchronized (threadLock) {
+                    if (running && !released) {
+                        try {
+                            threadLock.wait(sleepMs, sleepRemNs);
+                        } catch (InterruptedException ignored) {
+                            running = false;
+                            return false;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
         private void releaseEgl() {
             if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
                 EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
@@ -744,7 +880,11 @@ public final class RearGlTextureView extends TextureView
             eglContext = EGL14.EGL_NO_CONTEXT;
             eglDisplay = EGL14.EGL_NO_DISPLAY;
             if (boundMirrorSurface != null) {
-                try { boundMirrorSurface.release(); } catch (Throwable ignored) {}
+                synchronized (MIRROR_LOCK) {
+                    if (boundMirrorSurface != pendingMirrorSurface) {
+                        boundMirrorSurface.release();
+                    }
+                }
                 boundMirrorSurface = null;
             }
         }

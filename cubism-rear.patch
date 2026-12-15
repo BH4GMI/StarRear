@@ -1,0 +1,87 @@
+--- a/sdk/CubismSdkForJava-5-r.5/Framework/framework/src/main/java/com/live2d/sdk/cubism/framework/rendering/android/CubismRendererAndroid.java
++++ b/sdk/CubismSdkForJava-5-r.5/Framework/framework/src/main/java/com/live2d/sdk/cubism/framework/rendering/android/CubismRendererAndroid.java
+@@ -268,5 +268,8 @@
+     private final int[] lastViewportBuf = new int[4];
+ 
++    final RearMeshState meshState = new RearMeshState();
++
+     void invalidateGlStateCache() {
++        meshState.reset();
+         cachedProgram = -1;
+         cachedTex0 = -1;
+@@ -293,4 +296,5 @@
+     boolean useProgramCached(int program) {
+         if (cachedProgram != program) {
++            meshState.programChanged();
+             glUseProgram(program);
+             cachedProgram = program;
+@@ -653,4 +657,5 @@
+         // 後処理
+         offscreen.stopUsingRenderTexture();
++        meshState.reset();
+         glUseProgram(0);
+         setClippingContextBufferForOffscreen(null);
+@@ -843,17 +848,5 @@
+         float[] verts = getModel().getDrawableVertexPositions(drawableIndex);
+         if (verts == null || verts.length < 2) return false;
+-        float minX = Float.POSITIVE_INFINITY;
+-        float maxX = Float.NEGATIVE_INFINITY;
+-        float minY = Float.POSITIVE_INFINITY;
+-        float maxY = Float.NEGATIVE_INFINITY;
+-        for (int i = 0; i < verts.length; i += 2) {
+-            float vx = verts[i];
+-            float vy = verts[i + 1];
+-            if (vx < minX) minX = vx;
+-            if (vx > maxX) maxX = vx;
+-            if (vy < minY) minY = vy;
+-            if (vy > maxY) maxY = vy;
+-        }
+-        return maxY < visMinY || minY > visMaxY || maxX < visMinX || minX > visMaxX;
++        return RearMeshState.outside(verts, visMinX, visMaxX, visMinY, visMaxY);
+     }
+ 
+--- a/sdk/CubismSdkForJava-5-r.5/Framework/framework/src/main/java/com/live2d/sdk/cubism/framework/rendering/android/CubismShaderAndroid.java
++++ b/sdk/CubismSdkForJava-5-r.5/Framework/framework/src/main/java/com/live2d/sdk/cubism/framework/rendering/android/CubismShaderAndroid.java
+@@ -232,24 +232,8 @@
+         CubismRenderer.CubismTextureColor screenColor = overrideMultiplyAndScreenColor.getDrawableScreenColor(index);
+ 
+-        glUniform4f(
+-            shaderSet.uniformBaseColorLocation,
+-            baseColor.r,
+-            baseColor.g,
+-            baseColor.b,
+-            baseColor.a
+-        );
+-        glUniform4f(
+-            shaderSet.uniformMultiplyColorLocation,
+-            multiplyColor.r,
+-            multiplyColor.g,
+-            multiplyColor.b,
+-            multiplyColor.a
+-        );
+-        glUniform4f(
+-            shaderSet.uniformScreenColorLocation,
+-            screenColor.r,
+-            screenColor.g,
+-            screenColor.b,
+-            screenColor.a
++        renderer.meshState.colors(
++            shaderSet.uniformBaseColorLocation, baseColor,
++            shaderSet.uniformMultiplyColorLocation, multiplyColor,
++            shaderSet.uniformScreenColorLocation, screenColor
+         );
+ 
+@@ -1271,5 +1255,5 @@
+             model.getDrawableVertices(index)
+         );
+-        glEnableVertexAttribArray(shaderSet.attributePositionLocation);
++        renderer.meshState.enable(shaderSet.attributePositionLocation);
+         glVertexAttribPointer(
+             shaderSet.attributePositionLocation,
+@@ -1282,5 +1266,5 @@
+ 
+         // Static UVs from GPU VBO (zero per-frame CPU-to-GPU UV copy)
+-        glEnableVertexAttribArray(shaderSet.attributeTexCoordLocation);
++        renderer.meshState.enable(shaderSet.attributeTexCoordLocation);
+         if (drawableInfoCachesHolder.ensureStaticGpuBuffers()) {
+             renderer.bindArrayBufferCached(drawableInfoCachesHolder.getUvVboId());

@@ -3,6 +3,8 @@ package io.github.starrear;
 import android.media.audiofx.Visualizer;
 import android.util.Log;
 
+import java.util.Arrays;
+
 /**
  * Real-time system audio FFT spectrum & beat tracker backed by android.media.audiofx.Visualizer(0).
  * - Computes 28 smoothed log-spaced frequency bands, bass energy, beat pulse, and rhythm sway phase.
@@ -50,17 +52,19 @@ final class AudioSpectrumTracker {
 
     void update(boolean enabled, boolean allowActive, boolean suppressForVoice, boolean isAod, float dt, double timeSec) {
         lastAodMode = isAod;
-        if (!enabled || !allowActive || suppressForVoice) {
-            releaseVisualizer();
-            decayToZero(dt);
-            return;
-        }
-
-        // Strict lyric-gated music detection: only activate on real music with lyrics (ignores Bilibili/videos)
         boolean musicPlaying = DisplayStateHub.isMusicLyricActive();
+        if (!musicPlaying && lastMusicActive) {
+            releaseVisualizer();
+            musicBlend = 0f;
+            bassEnergy = 0f;
+            beatPulse = 0f;
+            fallbackBandsValid = false;
+            Arrays.fill(smoothedBands, 0f);
+        }
         lastMusicActive = musicPlaying;
+        if (!musicPlaying) return;
 
-        if (!musicPlaying) {
+        if (!enabled || !allowActive || suppressForVoice) {
             releaseVisualizer();
             decayToZero(dt);
             return;

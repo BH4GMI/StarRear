@@ -111,6 +111,8 @@ final class MusicBackdropRenderer {
     private int lyricTexId = 0;
     private Bitmap lyricBitmap = null;
     private DisplayStateHub.MusicWallpaper cachedLyrics;
+    private int cachedLyricW = 0;
+    private int cachedLyricH = 0;
 
     MusicBackdropRenderer(Context context) {
         this.context = context;
@@ -140,8 +142,20 @@ final class MusicBackdropRenderer {
 
     void drawLyrics(DisplayStateHub.MusicWallpaper wallpaper, int viewW, int viewH, float brightness) {
         if (viewW <= 0 || viewH <= 0 || (wallpaper.upper.isEmpty() && wallpaper.lower.isEmpty())) return;
-        if (wallpaper != cachedLyrics || lyricTexId == 0) {
-            uploadLyricTexture(wallpaper);
+        int vw = Math.max(1, viewW);
+        int vh = Math.max(1, viewH);
+        int bw, bh;
+        if (vw >= vh) {
+            bw = 904;
+            bh = Math.max(64, Math.round(904f * vh / vw));
+        } else {
+            bh = 904;
+            bw = Math.max(64, Math.round(904f * vw / vh));
+        }
+        boolean sizeChanged = cachedLyricW == 0 || cachedLyricH == 0
+                || Math.abs(bw - cachedLyricW) > 4 || Math.abs(bh - cachedLyricH) > 4;
+        if (wallpaper != cachedLyrics || lyricTexId == 0 || sizeChanged) {
+            uploadLyricTexture(wallpaper, bw, bh);
             cachedLyrics = wallpaper;
         }
         if (lyricTexId != 0) drawTextureQuad(lyricTexId, brightness, 1f, 1f, true);
@@ -252,15 +266,19 @@ final class MusicBackdropRenderer {
         GLES20.glUseProgram(0);
     }
 
-    private void uploadLyricTexture(DisplayStateHub.MusicWallpaper lyrics) {
+    private void uploadLyricTexture(DisplayStateHub.MusicWallpaper lyrics, int bw, int bh) {
         // Clean staggered two-line layout keeping the character center clear and avoiding left cameras.
-        int bw = 904;
-        int bh = 572;
-        if (lyricBitmap == null || lyricBitmap.isRecycled()) {
+        if (lyricBitmap == null || lyricBitmap.isRecycled()
+                || lyricBitmap.getWidth() != bw || lyricBitmap.getHeight() != bh) {
+            if (lyricBitmap != null && !lyricBitmap.isRecycled()) {
+                try { lyricBitmap.recycle(); } catch (Throwable ignored) {}
+            }
             lyricBitmap = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
         } else {
             lyricBitmap.eraseColor(Color.TRANSPARENT);
         }
+        cachedLyricW = bw;
+        cachedLyricH = bh;
         Canvas c = new Canvas(lyricBitmap);
 
         // Upper line: top-left safe zone (right of cameras, left-aligned)
@@ -377,6 +395,8 @@ final class MusicBackdropRenderer {
             lyricBitmap = null;
         }
         cachedLyrics = null;
+        cachedLyricW = 0;
+        cachedLyricH = 0;
     }
 
     void release() {

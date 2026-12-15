@@ -60,6 +60,7 @@ public final class RearConfigProvider extends ContentProvider {
     public static final String METHOD_CONFIG = "config";
     public static final String METHOD_REPORT_CHARACTERS = "reportCharacters";
     public static final String METHOD_REPORT_STATUS = "reportStatus";
+    public static final String METHOD_REPORT_DIAG = "reportDiag";
     public static final String METHOD_LIST_CHARACTER_FILES = "listCharacterFiles";
     public static final String EXTRA_FILE_PATHS = "paths";
     public static final String EXTRA_FILE_SIZES = "sizes";
@@ -67,6 +68,8 @@ public final class RearConfigProvider extends ContentProvider {
     static final String PREF_CHARACTERS_JSON = "reportedCharacters";
     static final String PREF_STATUS = "reportedStatus";
     static final String PREF_STATUS_TIME = "reportedStatusTime";
+    static final String PREF_DIAG = "reportedDiag";
+    static final String PREF_DIAG_TIME = "reportedDiagTime";
 
     public static SharedPreferences prefs(Context context) {
         return context.getSharedPreferences("rear_native_config", Context.MODE_PRIVATE);
@@ -74,6 +77,8 @@ public final class RearConfigProvider extends ContentProvider {
 
     @Override
     public boolean onCreate() {
+        Context context = getContext();
+        if (context != null) PackImporter.installBundledDefaults(context);
         return true;
     }
 
@@ -98,18 +103,25 @@ public final class RearConfigProvider extends ContentProvider {
         }
 
         if (METHOD_REPORT_CHARACTERS.equals(method)
-                || METHOD_REPORT_STATUS.equals(method)) {
+                || METHOD_REPORT_STATUS.equals(method)
+                || METHOD_REPORT_DIAG.equals(method)) {
             if (!callerAllowed) {
                 throw new SecurityException("Host or self UID required");
             }
             if (METHOD_REPORT_CHARACTERS.equals(method)) {
                 String json = arg == null ? "[]" : arg;
                 prefs.edit().putString(PREF_CHARACTERS_JSON, json).apply();
-            } else {
+            } else if (METHOD_REPORT_STATUS.equals(method)) {
                 String val = arg == null ? "" : arg.substring(0, Math.min(400, arg.length()));
                 prefs.edit()
                         .putString(PREF_STATUS, val)
                         .putLong(PREF_STATUS_TIME, System.currentTimeMillis())
+                        .apply();
+            } else {
+                String val = arg == null ? "" : arg.substring(0, Math.min(12000, arg.length()));
+                prefs.edit()
+                        .putString(PREF_DIAG, val)
+                        .putLong(PREF_DIAG_TIME, System.currentTimeMillis())
                         .apply();
             }
             return Bundle.EMPTY;

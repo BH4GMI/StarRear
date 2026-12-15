@@ -11,7 +11,7 @@ keystore.properties
 *.jks
 
 # Large third-party SDK & copyrighted media asset packs
-sdk/
+/sdk/
 packs/
 voices/
 backgrounds/
@@ -28,3 +28,6 @@ Thumbs.db
 CONTEXT.md
 docs/
 tools/
+
+/native/target/
+/checks/core/target/

@@ -6,16 +6,65 @@ if (keystorePropsFile.isFile()) {
     keystorePropsFile.withInputStream { keystoreProps.load(it) }
 }
 
+def bundledCharacterIds = ['anon-live_01', 'tomorin-live_01']
+def bundledPackSources = bundledCharacterIds.collect { rootProject.file("packs/${it}") }
+def bundledPackAssets = layout.buildDirectory.dir('generated/defaultPackAssets')
+def stageDefaultPacks = tasks.register('stageDefaultPacks', Sync) {
+    into bundledPackAssets
+    bundledPackSources.each { pack ->
+        from(pack) { into "default-packs/characters/${pack.name}" }
+    }
+    from({
+        bundledPackSources.collectMany { pack ->
+            def manifest = new File(pack, 'character.json')
+            if (!manifest.isFile()) return []
+            def character = new groovy.json.JsonSlurper().parse(manifest)
+            [*(character.voices ?: []), character.chargingVoice].findAll { it }
+                    .collect { rootProject.file("voices/${it}") }
+        }.unique()
+    }) { into 'default-packs/voices' }
+}
+tasks.named('preBuild').configure { dependsOn stageDefaultPacks }
+
+def rustDir = rootProject.file('native')
+def rustLibs = layout.buildDirectory.dir('generated/rearRust')
+def buildMotion = tasks.register('buildRearMotion', Exec) {
+    inputs.dir(rootProject.file('checks/core/mocari'))
+    inputs.files(fileTree(rustDir) { include 'Cargo.*', 'src/**' })
+    def lib = new File(rustDir, 'target/aarch64-linux-android/release/librear_live2d.so')
+    outputs.file(lib)
+    workingDir rustDir
+    doFirst {
+        def host = System.getProperty('os.name').toLowerCase()
+        def platform = host.contains('windows') ? 'windows-x86_64' :
+                (host.contains('mac') ? 'darwin-x86_64' : 'linux-x86_64')
+        def suffix = host.contains('windows') ? '.cmd' : ''
+        def bin = new File(android.ndkDirectory, "toolchains/llvm/prebuilt/${platform}/bin")
+        environment 'CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER',
+                new File(bin, "aarch64-linux-android35-clang${suffix}").absolutePath
+    }
+    commandLine 'cargo', 'rustc', '--locked', '--release', '--target', 'aarch64-linux-android',
+            '--target-dir', 'target', *(gradle.startParameter.offline ? ['--offline'] : []),
+            '--', '-C', 'link-arg=-Wl,-z,max-page-size=16384'
+}
+def stageMotion = tasks.register('stageRearMotion', Sync) {
+    from buildMotion
+    into rustLibs
+    eachFile { path = "arm64-v8a/${name}" }
+}
+tasks.named('preBuild').configure { dependsOn stageMotion }
+
 android {
     namespace 'io.github.starrear'
     compileSdk 36
+    ndkVersion '28.0.13004108'
     buildToolsVersion '36.1.0'
     defaultConfig {
         applicationId 'io.github.starrear'
         minSdk 35
         targetSdk 35
-        versionCode 4
-        versionName '0.4.0'
+        versionCode 6
+        versionName '0.4.2'
         ndk {
             abiFilters 'arm64-v8a'
         }
@@ -32,8 +81,10 @@ android {
     }
     sourceSets {
         main {
+            jniLibs.srcDir rustLibs
             java.srcDirs += '../sdk/CubismSdkForJava-5-r.5/Framework/framework/src/main/java'
             assets.srcDirs += '../sdk/CubismSdkForJava-5-r.5/Framework/framework/src/main/assets'
+            assets.srcDir bundledPackAssets
         }
     }
     compileOptions {
